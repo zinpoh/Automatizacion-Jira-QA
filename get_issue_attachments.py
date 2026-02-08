@@ -94,7 +94,7 @@ async def fetch_jira_attachments_metadata(client: httpx.AsyncClient) -> list:
         print("ERROR CRÍTICO: Faltan credenciales o la ruta dinámica (TARGET_DIR) no se exportó.")
         sys.exit(1)
         
-    print(f"1. Buscando adjuntos para: {ISSUE_KEY}")
+    print(f"2. Obteniendo adjuntos para: {ISSUE_KEY}")
     
     try:
         response = await client.get(ATTACHMENT_ENDPOINT, timeout=30.0)
@@ -247,7 +247,7 @@ async def main():
         
         # 1. Obtener metadatos
         # llamamos a la API de Jira para obtener la lista de archivos adjuntos del ticket
-        print(f"1. Obteniendo adjuntos de {current_issue_key}...")
+        print(f"1. Buscando adjuntos de {current_issue_key}...")
         attachments_metadata = await fetch_jira_attachments_metadata(client)
         
         # Si la lista está vacia, no hay nada que hacer, terminamos aquí. 
