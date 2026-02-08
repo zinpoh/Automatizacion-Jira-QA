@@ -255,7 +255,7 @@ async def main():
             print("No se encontraron archivos adjuntos para descargar. Proceso finalizado.")
             return
 
-        print(f"2. {len(attachments_metadata)} adjuntos encontrados. Descargando de forma CONCURRENTE en '{TARGET_DIR}'...")
+        print(f"3. {len(attachments_metadata)} adjuntos encontrados. Descargando de forma CONCURRENTE en '{TARGET_DIR}'...")
         
         # 2. Iniciar tareas de descarga concurrentes
         # Creamos una lista de 'tasks' (tareas asíncronas)(cada "task" es una descarga individual)
@@ -269,7 +269,7 @@ async def main():
         download_results = await asyncio.gather(*download_tasks)
         download_count = sum(download_results) # Contamos cuántas descargas fueron exitosas
         
-        print(f"\n3. Proceso de descarga finalizado. Total descargado: {download_count}")
+        print(f"\n4. Proceso de descarga finalizado. Total descargado: {download_count}")
         
         # si no descargo nada, se sale
         if download_count == 0:
@@ -281,7 +281,7 @@ async def main():
 #----------------------------------------------------------------------------------------------------------
         # --- FASE 3: PROCESAMIENTO (CREACIÓN DE CARPETAS) ---
         target_path = Path(TARGET_DIR)
-        print("\n4. Creando estructuras de carpetas y subtareas...")
+        print("\n5. Creando estructuras de carpetas y subtareas...")
         files_to_process = [p for p in target_path.iterdir() if p.is_file() and 'hu' in p.name.lower()]
         
         if files_to_process:
@@ -313,12 +313,12 @@ async def main():
         
         # Verificamos si se generó algún trabajo nuevo
         if archivos_generados:
-            print("\n5. Enviando notificación por correo electrónico.")
+            print("\n6. Enviando notificación por correo electrónico.")
             # Enviamos el email. Usamos 'asyncio.to_thread' porque 'enviar_email'
             # es una funcion asincrona (bloqueante) y no queremos congelar el script
             await asyncio.to_thread(enviar_email, archivos_finales, current_issue_key)
         else:
-            print("\n5. No se enviará correo. No se generaron archivos XLSX.")
+            print("\n6. No se enviará correo. No se generaron archivos XLSX.")
 
 
 
