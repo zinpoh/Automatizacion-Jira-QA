@@ -13,14 +13,8 @@ import base64
 # (Asumimos que estos servicios son síncronos o no pueden ser fácilmente refactorizados a async)
 # =========================================================================
 try:
-    # Nota: Si ProcessDOC, send_chat, createxlsx, y upload_attachment_to_jira
-    # tienen llamadas a API o I/O internas que son lentas, 
-    # se beneficiarían de ser refactorizadas a async/await internamente.
-    # Por ahora, los ejecutaremos dentro de un threadpool con asyncio.to_thread().
     from services.process_doc import ProcessDOC
     from services.email import enviar_email
-#    from services.iachat import send_chat
-#    from services.formatxlsx import createxlsx
     from services.upload_attachment_to_jira import upload_attachment_to_jira
 except ImportError as e:
     print(f"ERROR CRÍTICO de importación: {e}. Verifique la estructura de carpetas de 'services'.")
@@ -35,17 +29,13 @@ JIRA_TOKEN = os.getenv('JIRA_TOKEN')
 ISSUE_KEY = os.getenv('ISSUE_KEY')
 TARGET_DIR = os.getenv('TARGET_DIR')
 ATTACHMENT_ENDPOINT = f"{JIRA_URL}/rest/api/3/issue/{ISSUE_KEY}?fields=attachment"
-# Token Xray
-XRAY_ID = os.getenv('XRAY_ID')
-XRAY_PASSWORD = os.getenv('XRAY_CLIENT')
-XRAY_AUTH = os.getenv('XRAY_URL_AUTH')
-XRAY_GRAPHQL = os.getenv('XRAY_URL_GRAPHQL')
-
 
 # Lista global para almacenar los metadatos de los adjuntos de Jira (payload)
 # Ahora no es estrictamente necesario que sea global si se maneja como retorno/parámetro.
 # La mantendremos para coherencia, pero la pasaremos como parámetro.
 attachments = []
+
+# --- FUNCIONES DE JIRA / XRAY ---
 
 async def crear_y_vincular_test_plan_xray(parent_key: str, subtask_key: str):
     """
@@ -263,71 +253,34 @@ def generate_folder_structure(base_path: Path, filename: str) -> Path:
 
     return root_hu_path / "Estrategias de pruebas"
 
-async def process_single_file(filepath: Path) -> str | None:
-   """
-    Procesa la HU:
-    1. Usa 'generate_folder_structure' para crear carpetas y obtener la ruta.
-    2. Crea el archivo .txt de Estrategia en esa ruta.
-    3. Crea las subtareas en Jira de forma asíncrona.
-    """
-    # 1. Filtro de seguridad por nombre
-   if 'hu' not in filepath.name.lower():
-        return None
+# --- PROCESAMIENTO
+
+async def process_single_file(filepath: Path) -> dict | None:
+    if 'hu' not in filepath.name.lower(): return None
     
-   hu_name = filepath.stem
-   print(f"\n--- Procesando HU: {hu_name} ---")
+    hu_name = filepath.stem
+    print(f"\n--- Procesando HU: {hu_name} ---")
+    tp_key = None
 
-   tp_key = None
+    try:
+        # 1. Crear carpetas locales
+        generate_folder_structure(filepath.parent, filepath.name)
 
-   try:
-        # 1. LLAMADA A TU FUNCIÓN DE ESTRUCTURA
-        # Esta función ya crea las 3 carpetas y nos da la ruta de 'Estrategias'
-        estrategia_folder = generate_folder_structure(filepath.parent, filepath.name)
-
-        # 2. GENERACIÓN DEL DOCUMENTO TXT
-        test_plan_filename = f"Test Plan - {hu_name}.txt"
-        test_plan_path = estrategia_folder / test_plan_filename
-
-        content = f"""========================================
-TEST PLAN GENERADO PARA: {hu_name}
-========================================
-Archivo Origen: {filepath.name}
-Estado: Pendiente de Revisión
-
-1. ESTRATEGIA DE PRUEBAS
-   - El análisis se basa en el adjunto: {filepath.name}
-
-2. ALCANCE
-   - Pruebas funcionales y de aceptación.
-"""
-
-        # Escribimos el archivo en la ruta que nos dio generate_folder_structure
-        with open(test_plan_path, 'w', encoding='utf-8') as f:
-            f.write(content)
-        
-        print(f"   -> [Sistema] Documento creado en: {test_plan_path.parent.name}/{test_plan_filename}")
-        
-        # 3. CREACIÓN DE SUBTAREAS EN JIRA
-        print(f"   -> Creando subtareas en Jira para {ISSUE_KEY}...")
+        # 2. Creación de subtareas y Xray
+        print(f"   -> Creando subtareas en Jira...")
         subtareas = ["Estrategia de Pruebas", "Analisis y diseño de pruebas", "Ejecucion de pruebas"]
-        
-        
         
         for titulo in subtareas:
             sub_key = await asyncio.to_thread(crear_subtarea_jira, ISSUE_KEY, titulo)
-
-            # SI es la de Estrategia, disparamos el flujo de Xray
             if sub_key and titulo == "Estrategia de Pruebas":
-                print(f"   -> Iniciando creación de artefacto Test Plan para {sub_key}...")
                 tp_key = await crear_y_vincular_test_plan_xray(ISSUE_KEY, sub_key)
 
         return {
-            "archivo": test_plan_filename,
+            "archivo": filepath.name,
             "tp_url": f"{JIRA_URL}/browse/{tp_key}" if tp_key else None
         }
-
-   except Exception as e:
-        print(f"   [Error] Falló el procesamiento de {hu_name}: {e}")
+    except Exception as e:
+        print(f"   [Error] {hu_name}: {e}")
         return None
 
 async def main():
@@ -428,9 +381,6 @@ async def main():
             
         else:
             print("\n6. No se enviará correo. No se procesaron Historias de Usuario.")
-
-
-
 
 
 # --- PUNTO DE ENTRADA PRINCIPAL ---
