@@ -18,9 +18,11 @@ RECEIVER_EMAIL = SENDER_EMAIL #"correo_destino@ejemplo.com"
 
 # --- FUNCIÓN DE ENVÍO CORREGIDA ---
 
-def enviar_email(file_list: List[str], name_issue: str):
+def enviar_email(file_list: List[str], name_issue: str, cuerpo_html: str = None):
     """
     Envía un email con la lista de nombres de archivos en el cuerpo del mensaje.
+    Si se recibe 'cuerpo_html', se usa ese. 
+    Si no, se genera el cuerpo por defecto con la lista de archivos.
     """
     
     # 1. CONSTRUIR LA LISTA HTML DINÁMICAMENTE
@@ -31,14 +33,27 @@ def enviar_email(file_list: List[str], name_issue: str):
     print("Enviando CORREO de cierre...")
     SUBJECT = f"Proceso Finalizado | Ticket: {name_issue}"
     
-    BODY = f"""
-        <h1 style='color:#1E90FF;'>Proceso de Adjuntos de JIRA Finalizado</h1><hr>
-        <h3 style='color:#3CB371;'>El ticket {name_issue} en JIRA se actualizo con los siguientes archivos:</h3>
-        <ul>
-            {list_items}
-        </ul>
-        <p>Este email confirma que los archivos y carpetas generados han sido subidos a la tarjeta de JIRA.</p>
-        """
+
+    # Si NO nos pasan un cuerpo, usamos el que tenias antes
+    if cuerpo_html is None:
+        BODY = f"""
+            <h1 style='color:#1E90FF;'>Proceso de Adjuntos de JIRA Finalizado</h1><hr>
+            <h3 style='color:#3CB371;'>El ticket {name_issue} en JIRA se actualizo con los siguientes archivos:</h3>
+            <ul>
+                {list_items}
+            </ul>
+            <p>Este email confirma que los archivos y carpetas generados han sido subidos a la tarjeta de JIRA.</p>
+            """
+    else:
+        # Si nos pasan 'cuerpo_html', lo usamos directamente
+        # Nota: Como tu función generar_descripcion_correo genera texto plano, 
+        # aquí lo envolvemos en un <pre> para que respete los saltos de línea en el email.
+        BODY = f"""
+            <h1 style='color:#1E90FF;'>Proceso de QA Finalizado</h1><hr>
+            <div style='font-family: sans-serif; white-space: pre-wrap;'>
+                {cuerpo_html}
+            </div>
+            """
     
     # Crea el objeto MIME para el mensaje
     mensaje = MIMEMultipart()
