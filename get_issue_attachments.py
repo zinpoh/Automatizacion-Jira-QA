@@ -5,6 +5,7 @@ from pathlib import Path
 from urllib import response
 import httpx # Reemplazo moderno y asíncrono de 'requests'
 from requests.auth import HTTPBasicAuth # Se mantiene para la autenticación básica
+from datetime import datetime, timedelta
 import base64
 
 # =========================================================================
@@ -24,6 +25,7 @@ try:
 except ImportError as e:
     print(f"ERROR CRÍTICO de importación: {e}. Verifique la estructura de carpetas de 'services'.")
     sys.exit(1)
+
 # =========================================================================
 
 # --- CONFIGURACIÓN DE ENTORNO ---
@@ -43,8 +45,106 @@ XRAY_GRAPHQL = os.getenv('XRAY_URL_GRAPHQL')
 # Lista global para almacenar los metadatos de los adjuntos de Jira (payload)
 # Ahora no es estrictamente necesario que sea global si se maneja como retorno/parámetro.
 # La mantendremos para coherencia, pero la pasaremos como parámetro.
-attachments = [] 
+attachments = []
 
+async def crear_y_vincular_test_plan_xray(parent_key: str, subtask_key: str):
+    """
+    1. Crea un Test Plan (Xray) con fechas (hoy a 3 meses).
+    2. Lo vincula a la subtarea mediante 'relates to'.
+    """
+    url_issue = f"{JIRA_URL}/rest/api/3/issue"
+    url_link = f"{JIRA_URL}/rest/api/3/issueLink"
+    auth = (JIRA_USER, JIRA_TOKEN)
+    headers = {"Accept": "application/json", "Content-Type": "application/json"}
+
+    # --- PASO 4: CÁLCULO DE FECHAS (Estándar 3 meses) ---
+    fecha_inicio = datetime.now().strftime("%Y-%m-%d")
+    fecha_fin = (datetime.now() + timedelta(days=90)).strftime("%Y-%m-%d")
+
+    # --- PASO 3 y 5: CREAR EL TEST PLAN ---
+    # Nota: El 'name' del issuetype debe ser el que usa tu instancia de Xray (ej: 'Test Plan')
+    test_plan_payload = {
+        "fields": {
+            "project": {"key": parent_key.split('-')[0]},
+            "summary": f"Test Plan Proyecto: {parent_key}",
+            "description": {
+                "type": "doc",
+                "version": 1,
+                "content": [
+                    {
+                        "type": "paragraph",
+                        "content": [{"text": "Generado automáticamente por el flujo de QA.", "type": "text"}]
+                    }
+                ]
+            },
+            "issuetype": {"name": "Test Plan"}, 
+            "duedate": fecha_fin, # Fecha de vencimiento
+            # Si tu Jira usa campos personalizados para 'Start date', usa su ID (ej: customfield_10015)
+            # "customfield_XXXXX": fecha_inicio 
+        }
+    }
+
+    try:
+        async with httpx.AsyncClient(auth=auth) as client:
+            # 1. Crear el Test Plan
+            response = await client.post(url_issue, json=test_plan_payload, headers=headers)
+            if response.status_code != 201:
+                print(f"   [Error Xray] No se pudo crear Test Plan: {response.text}")
+                return None
+            
+            tp_key = response.json().get("key")
+            print(f"   -> [Xray] Test Plan creado: {tp_key} (Vence: {fecha_fin})")
+
+            # --- PASO 7 y 8: VINCULAR (Relates to / Relacionado con) ---
+            link_payload = {
+                "type": {"name": "Relates"}, # O el nombre exacto de tu relación 'relates to'
+                "inwardIssue": {"key": tp_key},
+                "outwardIssue": {"key": subtask_key}
+            }
+            
+            link_resp = await client.post(url_link, json=link_payload, headers=headers)
+            if link_resp.status_code == 201:
+                print(f"   -> [Jira] Vinculado exitosamente: {tp_key} <-> {subtask_key}")
+            else:
+                print(f"   [Error Link] No se pudo vincular: {link_resp.text}")
+
+            return tp_key
+
+    except Exception as e:
+        print(f"   [Error] Falló el flujo de creación de Test Plan: {e}")
+        return None
+
+# --- FUNCION FORMATO CORREO ---
+def generar_descripcion_correo(issue_key, resultados_procesamiento):
+    url_padre = f"{os.getenv('URL_JIRA')}/browse/{issue_key}"
+    
+    # Extraemos los nombres de archivos y los enlaces a Test Plans
+    lista_archivos = "\n".join([f"- {res['archivo']}" for res in resultados_procesamiento])
+    enlaces_tp = "\n".join([f"- Ver Test Plan: {res['tp_url']}" for res in resultados_procesamiento if res['tp_url']])
+    
+    cuerpo = f"""
+Hola,
+
+Se ha completado el procesamiento de QA para el ticket {issue_key}.
+
+**Resumen de lo realizado:**
+1. Descarga de adjuntos y creación de carpetas.
+2. Generación automática de artefactos en Xray.
+3. Creación de subtareas de diseño y ejecución.
+
+**Acceso Directo a Test Plans Generados:**
+{enlaces_tp if enlaces_tp else "No se generaron Test Plans vinculables."}
+
+**Documentación de referencia:**
+{lista_archivos}
+
+**Ticket Principal:**
+{url_padre}
+
+---
+Mensaje automático - Sistema de Automatización
+"""
+    return cuerpo
 
 # --- FUNCION CREAR SUBTASK ESTRUCTURA CARPETAS ---
 def crear_subtarea_jira(parent_key, titulo):
@@ -177,6 +277,7 @@ async def process_single_file(filepath: Path) -> str | None:
    hu_name = filepath.stem
    print(f"\n--- Procesando HU: {hu_name} ---")
 
+   tp_key = None
 
    try:
         # 1. LLAMADA A TU FUNCIÓN DE ESTRUCTURA
@@ -209,10 +310,21 @@ Estado: Pendiente de Revisión
         # 3. CREACIÓN DE SUBTAREAS EN JIRA
         print(f"   -> Creando subtareas en Jira para {ISSUE_KEY}...")
         subtareas = ["Estrategia de Pruebas", "Analisis y diseño de pruebas", "Ejecucion de pruebas"]
+        
+        
+        
         for titulo in subtareas:
-            await asyncio.to_thread(crear_subtarea_jira, ISSUE_KEY, titulo)
+            sub_key = await asyncio.to_thread(crear_subtarea_jira, ISSUE_KEY, titulo)
 
-        return test_plan_filename
+            # SI es la de Estrategia, disparamos el flujo de Xray
+            if sub_key and titulo == "Estrategia de Pruebas":
+                print(f"   -> Iniciando creación de artefacto Test Plan para {sub_key}...")
+                tp_key = await crear_y_vincular_test_plan_xray(ISSUE_KEY, sub_key)
+
+        return {
+            "archivo": test_plan_filename,
+            "tp_url": f"{JIRA_URL}/browse/{tp_key}" if tp_key else None
+        }
 
    except Exception as e:
         print(f"   [Error] Falló el procesamiento de {hu_name}: {e}")
@@ -292,33 +404,30 @@ async def main():
             archivos_generados = []
         
         # --- FASE 4: NOTIFICACIÓN FINAL y REPORTE ---
-        
-        # Creamos una lista final para el reporte del correo
-        archivos_finales = list(archivos_generados)
-
-        # Añadimos nombres de archivos originales descargados
-        for attachment in attachments_metadata:
-            fname = attachment.get('filename', '')
-            if 'hu' in fname.lower():
-                archivos_finales.append(fname)
-
-        """
-        Qué hace: Inicia un bucle (ciclo).
-        Traducción: "Para cada elemento (al que llamaremos attachment) que se encuentre dentro de la lista attachments"
-        La lista attachments contiene toda la información cruda que bajamos de Jira al principio (nombre, tamaño, link de descarga, autor, etc.).
-        """
-
-        # Eliminar duplicados por seguridad (convertir a set y luego a list)
-        archivos_finales = list(set(archivos_finales))
-        
-        # Verificamos si se generó algún trabajo nuevo
         if archivos_generados:
+            # 1. Extraemos los nombres de archivos para la lista de adjuntos físicos
+            nombres_archivos_local = [res['archivo'] for res in archivos_generados]
+
+            # 2. Consolidamos con los nombres de archivos originales descargados
+            for attachment in attachments_metadata:
+                fname = attachment.get('filename', '')
+                if 'hu' in fname.lower():
+                    nombres_archivos_local.append(fname)
+            
+            # Limpiamos duplicados de nombres para el servicio de email
+            nombres_archivos_local = list(set(nombres_archivos_local))
+
+            # EL PRINT QUE SOLICITASTE:
             print("\n6. Enviando notificación por correo electrónico.")
-            # Enviamos el email. Usamos 'asyncio.to_thread' porque 'enviar_email'
-            # es una funcion asincrona (bloqueante) y no queremos congelar el script
-            await asyncio.to_thread(enviar_email, archivos_finales, current_issue_key)
+
+            # 3. Generamos el cuerpo del mensaje (usa los diccionarios para sacar los links de Xray)
+            cuerpo_mensaje = generar_descripcion_correo(current_issue_key, archivos_generados)
+
+            # 4. Enviamos el email
+            await asyncio.to_thread(enviar_email, nombres_archivos_local, current_issue_key, cuerpo_mensaje)
+            
         else:
-            print("\n6. No se enviará correo. No se generaron archivos XLSX.")
+            print("\n6. No se enviará correo. No se procesaron Historias de Usuario.")
 
 
 
