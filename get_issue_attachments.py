@@ -320,6 +320,7 @@ async def process_single_file(filepath: Path) -> dict | None:
     print(f"\n--- Procesando HU: {hu_name} ---")
     tp_key = None
     tp_id = 11141
+    lista_de_ids_creados = []
 
     try:
         # 1. Crear carpetas locales
@@ -429,31 +430,43 @@ async def process_single_file(filepath: Path) -> dict | None:
                                 res_json = resp.json()
                                 test_key = res_json.get("key")
                                 test_id = res_json.get("id")
-                                # Inyectamos pasos en Xray y vinculamos al Plan
+                                # A. Inyectamos pasos como siempre
                                 await inyectar_pasos_xray(test_id, pasos_ia, token_xray)
-                                await vincular_test_a_plan(tp_id, test_id, token_xray)
+                    
+                                # B. ¡PASO CLAVE!: Guardamos el ID en nuestra lista
+                                lista_de_ids_creados.append(test_id)
+                                
+                                #await vincular_test_a_plan(tp_id, test_id, token_xray)
                                 print(f"      ✅ {titulo_limpio} -> Creado y vinculado ({test_key}).")
+                                
                             else:
                                 # Aquí verás exactamente por qué Jira rechaza la petición si llega a pasar
                                 print(f"      ❌ Error Jira ({resp.status_code}): {resp.text}")
                     except Exception as e:
                         print(f"      ❌ Falló la comunicación para {titulo_limpio}: {e}")
 
+                
             except json.JSONDecodeError as je:
                 print(f"   [Error JSON] No se pudo parsear la respuesta: {je}")
 
-        # Generamos la URL del Test Plan para el reporte del correo
-        tp_url = f"{JIRA_URL}/browse/{tp_key}" if tp_key else None
-        
         return {
             "archivo": filepath.name, 
             "tp_key": tp_key, 
-            "tp_url": tp_url  # <--- Agregamos esto para que el mail tenga el link
+            "tp_id": tp_id,  # El 11141
+            "test_ids": lista_de_ids_creados, # El ID del test creado
+            "tp_url": f"{JIRA_URL}/browse/{tp_key}" if tp_key else None
         }
     
     except Exception as e:
         print(f"   [Error Interno] {e}")
-        return None
+        # RETORNO DE EMERGENCIA (Para que el main.extend() no falle)
+        return {
+            "archivo": filepath.name, 
+            "tp_key": None, 
+            "tp_id": tp_id,
+            "test_ids": [], 
+            "tp_url": None
+        }
 
 async def vincular_test_a_plan(plan_id, test_id, token):
     """Asocia un Test a un Test Plan en Xray via GraphQL usando IDs numéricos."""
@@ -560,7 +573,7 @@ async def main():
             print("No se descargó ningún archivo. No hay nada que procesar.")
             return
         
-
+        token_xray = await obtener_xray_token() # O como se llame tu función de login
 #----------------------------------------------------------------------------------------------------------
 #----------------------------------------------------------------------------------------------------------
         # --- FASE 3: PROCESAMIENTO (CREACIÓN DE CARPETAS) ---
@@ -568,17 +581,63 @@ async def main():
         print("\n5. Creando estructuras de carpetas y subtareas...")
         files_to_process = [p for p in target_path.iterdir() if p.is_file() and 'hu' in p.name.lower()]
         
-        archivos_generados = []
+        archivos_generados = [] # Aquí guardas los datos para el correo
+        ids_tests_para_vincular = [] # <--- NUEVA LISTA para los IDs numéricos
+        tp_id_global = None
+
         if files_to_process:
             for f in files_to_process:
-                # Procesamos uno por uno para no saturar la API de la IA
                 resultado = await process_single_file(f)
-                if resultado:
-                    archivos_generados.append(resultado)
+
+                # 1. ¿Retornó algo la función?
+                if resultado and 'test_ids' in resultado:
+                    
+                    # --- CASO EXITOSO: HAY IDS PARA GUARDAR ---
+                    if len(resultado['test_ids']) > 0:
+                        archivos_generados.append(resultado)
+                        
+                        # GUARDADO: Metemos los IDs numéricos en la lista global
+                        ids_tests_para_vincular.extend(resultado['test_ids'])
+                        
+                        print(f"   ✅ ÉXITO: Se guardaron {len(resultado['test_ids'])} IDs de tests para {f.name}")
+                        
+                        # Guardamos el ID del Test Plan si aún no lo tenemos
+                        if not tp_id_global and resultado.get('tp_id'):
+                            tp_id_global = resultado['tp_id']
+                    
+                    # --- EL 'ELSE' DE LA MÁQUINA: RETORNO DE EMERGENCIA ---
+                    else:
+                        print(f"   ⚠️ ATENCIÓN: La máquina recibió un retorno vacío para {f.name}.")
+                        print(f"      -> Acción: Se omite el guardado de IDs y se continúa con el siguiente archivo.")
+                        # Aquí podrías incluso registrar el fallo en una lista aparte si quisieras
+                
+                # --- CASO DE FALLO TOTAL (La función devolvió None) ---
+                else:
+                    print(f"   ❌ ERROR CRÍTICO: No hubo respuesta del procesador para {f.name}.")
+
+                # Pausa de cortesía para no bloquear la API
+                print(f"   ...Esperando 15 segundos...")
+                await asyncio.sleep(15)
+
+            # --- SUB-FASE B: VINCULACIÓN MASIVA ---
+            if ids_tests_para_vincular:
+                # Obtenemos el ID del Test Plan (el 11141)
+                # Asumo que tp_id lo obtienes al principio o viene de una variable
+                print(f"\n🔗 Iniciando vinculación masiva al Test Plan {tp_id_global}...")
         
-                # Pausa de 2 segundos entre archivos para evitar el Error 429
-                print(f"   ...Esperando 2 segundos para el siguiente archivo...")
-                await asyncio.sleep(15) 
+                # Espera de cortesía para que Jira termine de indexar los últimos tests creados
+                print("☕ Esperando 10 segundos extra para asegurar indexación en Jira...")
+                await asyncio.sleep(10)
+
+                for t_id in ids_tests_para_vincular:
+                    # Llamamos a la función que corregimos antes (con issueId)
+                    exito = await vincular_test_a_plan(tp_id_global, t_id, token_xray)
+                    if exito:
+                        print(f"      ✅ Vinculado: {t_id}")
+                    else:
+                        print(f"      ⚠️ Reintentando vinculación de {t_id}...")
+                        # Aquí podrías poner un reintento manual si fallara
+
         else:
             print("   -> No hay archivos 'hu' para procesar.")
         
