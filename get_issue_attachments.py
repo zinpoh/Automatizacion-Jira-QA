@@ -474,7 +474,7 @@ async def vincular_test_a_plan(plan_id, test_id, token):
         async with httpx.AsyncClient() as client:
             resp = await client.post(XRAY_URL_GRAPHQL, 
                                     json={"query": query, "variables": variables}, 
-                                    headers=headers
+                                    headers=headers,
                                     timeout=30.0
                                     )
         
