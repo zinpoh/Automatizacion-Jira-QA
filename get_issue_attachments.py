@@ -53,7 +53,7 @@ async def obtener_xray_token():
 async def inyectar_pasos_xray(test_key, pasos_ia, token):
     # Usamos updateTestSteps que es la mutación estándar para Xray Cloud
     query = """
-    mutation($key: String!, $steps: [TestStepInput]!) {
+    mutation($key: String!, $steps: [TestStepUpdateInput]!) {
         updateTestSteps(issueId: $key, steps: $steps) { 
             id 
         }
