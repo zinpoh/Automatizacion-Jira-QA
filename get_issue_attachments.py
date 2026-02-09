@@ -319,44 +319,42 @@ JSON:
 
         print(f"  -> Generando la estructura basica para el Plan {tp_key}...")
         ai_response = await asyncio.to_thread(send_chat, prompt, ISSUE_KEY)
-        data = json.loads(ai_response.replace("```json", "").replace("```", "").strip())
-
-        token_xray = await obtener_xray_token()
-        auth = HTTPBasicAuth(JIRA_USER, JIRA_TOKEN)
-
-        for test_item in data.get('tests', []):
-                # Creamos el Test individual
-            payload_test = {
-                "fields": {
-                    "project": {"key": ISSUE_KEY.split('-')[0]},
-                    "summary": f"{test_item['titulo']} | {hu_name}",
-                    "description": test_item.get('descripcion', ''),
-                    "issuetype": {"name": "Test"}
-                }
-            }
+        
+        try:
+                # Limpieza de JSON: buscamos el primer '{' y el último '}'
+                # Esto evita el error "Extra data" si la IA escribe texto antes/después.
+                start = ai_response.find('{')
+                end = ai_response.rfind('}') + 1
+                if start == -1 or end == 0:
+                    raise ValueError("No se encontró un JSON válido en la respuesta de la IA.")
                 
-            async with httpx.AsyncClient(auth=auth) as client:
-                resp = await client.post(f"{JIRA_URL}/rest/api/3/issue", json=payload_test)
-                test_key = resp.json().get("key")
-                    
-                if test_key:
-                    # 4. Inyectamos los pasos en la tabla de Xray del Test
-                    await inyectar_pasos_xray(test_key, test_item['pasos'], token_xray)
-                        
-                    # 5. VINCULAMOS EL TEST AL TEST PLAN (Jerarquía Nivel 4)
-                    # Usamos la API de Xray para añadir el test al contenedor tp_key
-                    await vincular_test_a_plan(tp_key, test_key, token_xray)
-                    print(f"      ✅ {test_item['titulo']} -> Creado y vinculado.")
+                data = json.loads(ai_response[start:end])
+                token_xray = await obtener_xray_token()
+                auth = HTTPBasicAuth(JIRA_USER, JIRA_TOKEN)
 
-        # 6. Subir archivo original como evidencia al Test Plan
-        await asyncio.to_thread(upload_attachment_to_jira, filepath, tp_key, JIRA_URL, JIRA_USER, JIRA_TOKEN)            
-        return {
-            "archivo": filepath.name,
-            "tp_url": f"{JIRA_URL}/browse/{tp_key}" if tp_key else None
-        }
+                for test_item in data.get('tests', []):
+                    payload_test = {
+                        "fields": {
+                            "project": {"key": ISSUE_KEY.split('-')[0]},
+                            "summary": f"{test_item['titulo']} | {hu_name}",
+                            "description": test_item.get('descripcion', ''),
+                            "issuetype": {"name": "Test"}
+                        }
+                    }
+                    
+                    async with httpx.AsyncClient(auth=auth) as client:
+                        resp = await client.post(f"{JIRA_URL}/rest/api/3/issue", json=payload_test)
+                        if resp.status_code == 201:
+                            test_key = resp.json().get("key")
+                            await inyectar_pasos_xray(test_key, test_item['pasos'], token_xray)
+                            await vincular_test_a_plan(tp_key, test_key, token_xray)
+                            print(f"      ✅ {test_item['titulo']} -> Creado y vinculado.")
+
+        except (json.JSONDecodeError, ValueError) as je:
+            print(f"   [Error JSON] No se pudo parsear la respuesta de la IA: {je}")
+            # Aquí podrías decidir si fallar o continuar
     except Exception as e:
-        print(f"   [Error] {hu_name}: {e}")
-        return None
+        print(f"   [Error Interno IA] {e}")
 
 async def vincular_test_a_plan(plan_key, test_key, token):
     """Asocia un Test a un Test Plan en Xray via GraphQL."""
