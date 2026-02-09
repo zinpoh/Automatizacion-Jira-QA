@@ -1,21 +1,21 @@
 import os
 import sys
 import asyncio
+import json
 from pathlib import Path
-from urllib import response
+from datetime import datetime, timedelta
 import httpx # Reemplazo moderno y asíncrono de 'requests'
 from requests.auth import HTTPBasicAuth # Se mantiene para la autenticación básica
-from datetime import datetime, timedelta
-import base64
+
 
 # =========================================================================
 # IMPORTACIÓN DE SERVICIOS
-# (Asumimos que estos servicios son síncronos o no pueden ser fácilmente refactorizados a async)
 # =========================================================================
 try:
     from services.process_doc import ProcessDOC
     from services.email import enviar_email
     from services.upload_attachment_to_jira import upload_attachment_to_jira
+    from services.iachat import send_chat
 except ImportError as e:
     print(f"ERROR CRÍTICO de importación: {e}. Verifique la estructura de carpetas de 'services'.")
     sys.exit(1)
@@ -28,14 +28,41 @@ JIRA_USER = os.getenv('USER_JIRA')
 JIRA_TOKEN = os.getenv('JIRA_TOKEN')
 ISSUE_KEY = os.getenv('ISSUE_KEY')
 TARGET_DIR = os.getenv('TARGET_DIR')
+
+# --- ENDPOINT DE BUSQUEDA DE ADJUNTOS ---
 ATTACHMENT_ENDPOINT = f"{JIRA_URL}/rest/api/3/issue/{ISSUE_KEY}?fields=attachment"
 
-# Lista global para almacenar los metadatos de los adjuntos de Jira (payload)
-# Ahora no es estrictamente necesario que sea global si se maneja como retorno/parámetro.
-# La mantendremos para coherencia, pero la pasaremos como parámetro.
+# --- VARIABLES XRAY ---
+XRAY_ID = os.getenv('XRAY_ID')
+XRAY_CLIENT = os.getenv('XRAY_CLIENT')
+XRAY_URL_AUTH = os.getenv('XRAY_URL_AUTH')
+XRAY_URL_GRAPHQL = os.getenv('XRAY_URL_GRAPHQL')
+
 attachments = []
 
-# --- FUNCIONES DE JIRA / XRAY ---
+
+
+
+# --- AUXILIARES XRAY ---
+async def obtener_xray_token():
+    payload = {"client_id": os.getenv('XRAY_ID'), "client_secret": os.getenv('XRAY_CLIENT')}
+    async with httpx.AsyncClient() as client:
+        resp = await client.post(XRAY_URL_AUTH, json=payload)
+        return resp.text.replace('"', '')
+    
+async def inyectar_pasos_xray(test_key, pasos_ia, token):
+    query = """
+    mutation($key: String!, $steps: [TestStepInput]!) {
+        updateTest(issueId: $key, steps: $steps) { issueId }
+    }
+    """
+    formatted_steps = [
+        {"action": s.get("accion", ""), "data": s.get("datos", ""), "result": s.get("resultado", "")} 
+        for s in pasos_ia
+    ]
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    async with httpx.AsyncClient() as client:
+        await client.post(XRAY_URL_GRAPHQL, json={"query": query, "variables": {"key": test_key, "steps": formatted_steps}}, headers=headers)
 
 async def crear_y_vincular_test_plan_xray(parent_key: str, subtask_key: str):
     """
@@ -175,7 +202,6 @@ def crear_subtarea_jira(parent_key, titulo):
         return None
 
 # --- FUNCIONES ASÍNCRONAS ---
-
 async def fetch_jira_attachments_metadata(client: httpx.AsyncClient) -> list:
     """Conecta a la API de Jira y obtiene los metadatos de los adjuntos."""
     global attachments # Para mantener la compatibilidad con la función de correo
@@ -253,8 +279,7 @@ def generate_folder_structure(base_path: Path, filename: str) -> Path:
 
     return root_hu_path / "Estrategias de pruebas"
 
-# --- PROCESAMIENTO
-
+# --- PROCESAMIENTO ---
 async def process_single_file(filepath: Path) -> dict | None:
     if 'hu' not in filepath.name.lower(): return None
     
@@ -271,10 +296,60 @@ async def process_single_file(filepath: Path) -> dict | None:
         subtareas = ["Estrategia de Pruebas", "Analisis y diseño de pruebas", "Ejecucion de pruebas"]
         
         for titulo in subtareas:
+            # Llamada a la funcion original
             sub_key = await asyncio.to_thread(crear_subtarea_jira, ISSUE_KEY, titulo)
+            
+            # Si es la subtarea de Estrategias, creamos el Test Plan de Xray dentro
             if sub_key and titulo == "Estrategia de Pruebas":
                 tp_key = await crear_y_vincular_test_plan_xray(ISSUE_KEY, sub_key)
 
+        # ---------------------------------------------------------------------
+        # 3. INTELIGENCIA: Crear los 6 Tests dentro del Test Plan (tp_key)
+        # ---------------------------------------------------------------------
+        if tp_key:
+            doc_text = await asyncio.to_thread(lambda: ProcessDOC(str(filepath)).process())
+
+            prompt = f"""
+ANALIZA LA HU: {doc_text}
+GENERA UN JSON CON 6 TEST PARA EL PLAN DE PRUEBAS:
+PUNTOS: ALCANCE, ESTRATEGIAS, CRITERIOS, ENTREGABLES, ENTORNO Y RIESGOS.
+CADA TEST DEBE INCLUIR UNA LISTA DE 'PASOS' CON: ACCION, DATOS Y RESULTADO.
+JSON:
+"""
+
+        print(f"  -> Generando la estructura basica para el Plan {tp_key}...")
+        ai_response = await asyncio.to_thread(send_chat, prompt, ISSUE_KEY)
+        data = json.loads(ai_response.replace("```json", "").replace("```", "").strip())
+
+        token_xray = await obtener_xray_token()
+            auth = HTTPBasicAuth(JIRA_USER, JIRA_TOKEN)
+
+            for test_item in data.get('tests', []):
+                # Creamos el Test individual
+                payload_test = {
+                    "fields": {
+                        "project": {"key": ISSUE_KEY.split('-')[0]},
+                        "summary": f"{test_item['titulo']} | {hu_name}",
+                        "description": test_item.get('descripcion', ''),
+                        "issuetype": {"name": "Test"}
+                    }
+                }
+                
+                async with httpx.AsyncClient(auth=auth) as client:
+                    resp = await client.post(f"{JIRA_URL}/rest/api/3/issue", json=payload_test)
+                    test_key = resp.json().get("key")
+                    
+                    if test_key:
+                        # 4. Inyectamos los pasos en la tabla de Xray del Test
+                        await inyectar_pasos_xray(test_key, test_item['pasos'], token_xray)
+                        
+                        # 5. VINCULAMOS EL TEST AL TEST PLAN (Jerarquía Nivel 4)
+                        # Usamos la API de Xray para añadir el test al contenedor tp_key
+                        await vincular_test_a_plan(tp_key, test_key, token_xray)
+                        print(f"      ✅ {test_item['titulo']} -> Creado y vinculado.")
+
+        # 6. Subir archivo original como evidencia al Test Plan
+        await asyncio.to_thread(upload_attachment_to_jira, filepath, tp_key, JIRA_URL, JIRA_USER, JIRA_TOKEN)            
         return {
             "archivo": filepath.name,
             "tp_url": f"{JIRA_URL}/browse/{tp_key}" if tp_key else None
@@ -282,6 +357,21 @@ async def process_single_file(filepath: Path) -> dict | None:
     except Exception as e:
         print(f"   [Error] {hu_name}: {e}")
         return None
+
+async def vincular_test_a_plan(plan_key, test_key, token):
+    """Asocia un Test a un Test Plan en Xray via GraphQL."""
+    query = """
+    mutation($planKey: String!, $testKeys: [String]!) {
+        addTestsToTestPlan(issueId: $planKey, testIssueIds: $testKeys) {
+            addedTestIssueIds
+        }
+    }
+    """
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    async with httpx.AsyncClient() as client:
+        await client.post(XRAY_URL_GRAPHQL, 
+                         json={"query": query, "variables": {"planKey": plan_key, "testKeys": [test_key]}}, 
+                         headers=headers)
 
 async def main():
 
