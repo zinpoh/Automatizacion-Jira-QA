@@ -41,8 +41,9 @@ def send_chat(file_path: str, name_issue: str) -> dict:
         lector = ProcessDOC(file_path)
         texto_hu = lector.process()
 
-        if not texto_hu or "Error" in texto_hu:
-            print(f"   [Error] No se pudo obtener texto del archivo: {file_path}")
+        # Validación de seguridad: si texto_hu es un diccionario (error de lectura), salimos
+        if isinstance(texto_hu, dict) or not texto_hu or "Error" in texto_hu:
+            print(f"   [Error] Contenido no válido para procesar en {file_path}")
             return {"tests": []}
         
 
@@ -80,13 +81,15 @@ def send_chat(file_path: str, name_issue: str) -> dict:
         ai_text = completion.choices[0].message.content
         
         
-        # --- PASO DE LIMPIEZA  ---
-        start = ai_text.find('{')
-        end = ai_text.rfind('}') + 1
-        
-        # Corregido: start != -1 (para verificar que sí encontró una llave)
-        if start !=1 and end !=0:
-            return json.loads(ai_text[start:end])
+        # --- PASO DE LIMPIEZA SEGURO ---
+        # Verificamos que ai_text sea realmente un String antes de usar .find()
+        if isinstance(ai_text, str):
+            start = ai_text.find('{')
+            end = ai_text.rfind('}') + 1
+            
+            if start != -1 and end != 0:
+                # # Esto sirve para convertir el texto final en los datos que Jira necesita
+                return json.loads(ai_text[start:end])
 
         # Si no se encontró JSON, devolvemos una estructura vacía para evitar errores
         return {"tests": []}

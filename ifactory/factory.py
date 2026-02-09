@@ -20,7 +20,7 @@ class ReaderFactory:
         elif extension == "docx" or extension == "doc":
             return ReadDOCX() #Crea y retorna una instancia de ReadDOCX
         else:
-            return DefaultClass #Crea y retorna una instancia por defecto
+            return DefaultClass() #Crea y retorna una instancia por defecto
         
         
 
