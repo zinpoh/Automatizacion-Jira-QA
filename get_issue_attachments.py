@@ -322,31 +322,31 @@ JSON:
         data = json.loads(ai_response.replace("```json", "").replace("```", "").strip())
 
         token_xray = await obtener_xray_token()
-            auth = HTTPBasicAuth(JIRA_USER, JIRA_TOKEN)
+        auth = HTTPBasicAuth(JIRA_USER, JIRA_TOKEN)
 
-            for test_item in data.get('tests', []):
+        for test_item in data.get('tests', []):
                 # Creamos el Test individual
-                payload_test = {
-                    "fields": {
-                        "project": {"key": ISSUE_KEY.split('-')[0]},
-                        "summary": f"{test_item['titulo']} | {hu_name}",
-                        "description": test_item.get('descripcion', ''),
-                        "issuetype": {"name": "Test"}
-                    }
+            payload_test = {
+                "fields": {
+                    "project": {"key": ISSUE_KEY.split('-')[0]},
+                    "summary": f"{test_item['titulo']} | {hu_name}",
+                    "description": test_item.get('descripcion', ''),
+                    "issuetype": {"name": "Test"}
                 }
+            }
                 
-                async with httpx.AsyncClient(auth=auth) as client:
-                    resp = await client.post(f"{JIRA_URL}/rest/api/3/issue", json=payload_test)
-                    test_key = resp.json().get("key")
+            async with httpx.AsyncClient(auth=auth) as client:
+                resp = await client.post(f"{JIRA_URL}/rest/api/3/issue", json=payload_test)
+                test_key = resp.json().get("key")
                     
-                    if test_key:
-                        # 4. Inyectamos los pasos en la tabla de Xray del Test
-                        await inyectar_pasos_xray(test_key, test_item['pasos'], token_xray)
+                if test_key:
+                    # 4. Inyectamos los pasos en la tabla de Xray del Test
+                    await inyectar_pasos_xray(test_key, test_item['pasos'], token_xray)
                         
-                        # 5. VINCULAMOS EL TEST AL TEST PLAN (Jerarquía Nivel 4)
-                        # Usamos la API de Xray para añadir el test al contenedor tp_key
-                        await vincular_test_a_plan(tp_key, test_key, token_xray)
-                        print(f"      ✅ {test_item['titulo']} -> Creado y vinculado.")
+                    # 5. VINCULAMOS EL TEST AL TEST PLAN (Jerarquía Nivel 4)
+                    # Usamos la API de Xray para añadir el test al contenedor tp_key
+                    await vincular_test_a_plan(tp_key, test_key, token_xray)
+                    print(f"      ✅ {test_item['titulo']} -> Creado y vinculado.")
 
         # 6. Subir archivo original como evidencia al Test Plan
         await asyncio.to_thread(upload_attachment_to_jira, filepath, tp_key, JIRA_URL, JIRA_USER, JIRA_TOKEN)            
