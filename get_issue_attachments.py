@@ -326,39 +326,47 @@ async def process_single_file(filepath: Path) -> dict | None:
 
                     # BLINDAJE: Si la IA se equivoca de nombre, .get() lo salva
                     titulo_ia = test_item.get('titulo') or test_item.get('title') or "Punto de Prueba"
-                    descripcion_ia = test_item.get('descripcion') or ""
+                    descripcion_ia = test_item.get('descripcion')
                     pasos_ia = test_item.get('pasos', [])
 
-                    descripcion_ia = test_item.get('descripcion')
-
-                    # Si por alguna razón la IA mandó texto plano, este pequeño bloque lo rescata:
-                    if isinstance(descripcion_ia, str):
+                    # 2. Formateo Forzado a ADF (Evita el Error de Atlassian)
+                    # Si la IA mandó texto, lo envolvemos en la estructura que Jira exige
+                    if isinstance(descripcion_ia, str) or not descripcion_ia:
+                        texto_final = descripcion_ia if descripcion_ia else "Sin descripción"
                         descripcion_ia = {
                             "type": "doc",
                             "version": 1,
-                            "content": [{"type": "paragraph", "content": [{"text": descripcion_ia, "type": "text"}]}]
+                            "content": [
+                                {
+                                    "type": "paragraph",
+                                    "content": [{"text": texto_final, "type": "text"}]
+                                }
+                            ]
                         }
 
-                        payload_test = {
-                            "fields": {
-                                "project": {"key": ISSUE_KEY.split('-')[0]},
-                                "summary": f"{titulo_ia} | {hu_name}",
-                                "description": descripcion_ia, # <--- Ahora es un objeto ADF
-                                "issuetype": {"name": "Test"}
-                            }
+                    # 3. Definición del Payload
+                    payload_test = {
+                        "fields": {
+                            "project": {"key": ISSUE_KEY.split('-')[0]},
+                            "summary": f"{titulo_ia} | {hu_name}",
+                            "description": descripcion_ia,
+                            "issuetype": {"name": "Test"}
                         }
+                    }
                     
-                    async with httpx.AsyncClient(auth=auth) as client:
-                        resp = await client.post(f"{JIRA_URL}/rest/api/3/issue", json=payload_test)
-                        
-                        if resp.status_code == 201:
-                            test_key = resp.json().get("key")
-                            # INYECTAMOS LOS PASOS Y VINCULAMOS AL PLAN
-                            await inyectar_pasos_xray(test_key, test_item['pasos'], token_xray)
-                            await vincular_test_a_plan(tp_key, test_key, token_xray)
-                            print(f"      ✅ {titulo_ia} -> Creado y vinculado.")
-                        else:
-                            print(f"      ❌ Error al crear {titulo_ia}: {resp.text}")
+                    try:
+                        async with httpx.AsyncClient(auth=auth) as client:
+                            resp = await client.post(f"{JIRA_URL}/rest/api/3/issue", json=payload_test)
+            
+                            if resp.status_code == 201:
+                                test_key = resp.json().get("key")
+                                await inyectar_pasos_xray(test_key, pasos_ia, token_xray)
+                                await vincular_test_a_plan(tp_key, test_key, token_xray)
+                                print(f"      ✅ {titulo_ia} -> Creado y vinculado.")
+                            else:
+                                print(f"      ❌ Error Jira ({resp.status_code}): {resp.text}")
+                    except Exception as e:
+                        print(f"      ❌ Falló la comunicación para {titulo_ia}: {e}")
 
             except json.JSONDecodeError as je:
                 print(f"   [Error JSON] No se pudo parsear la respuesta: {je}")
