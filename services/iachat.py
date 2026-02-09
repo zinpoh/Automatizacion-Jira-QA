@@ -12,14 +12,28 @@ ANALIZA LA HISTORIA DE USUARIO Y GENERA UN PLAN DE PRUEBAS TÉCNICO EN JSON.
 
 REQUISITOS OBLIGATORIOS:
 1. Responde ÚNICAMENTE el objeto JSON puro.
-2. Deben ser exactamente estos 6 tests:
+
+2. Deben ser exactamente estos 6 tests en una lista llamada "tests":
    - ALCANCE | {issue_code}
    - ESTRATEGIAS | {issue_code}
    - CRITERIOS | {issue_code}
    - ENTREGABLES | {issue_code}
    - ENTORNO | {issue_code}
    - RIESGOS | {issue_code}
-3. Cada test debe tener una lista de "pasos" con: "accion", "datos" y "resultado".
+
+3. Cada objeto del test debe tener esta estructura EXACTA para Jira (ADF):
+   "titulo": "Nombre del test",
+   "descripcion": {{
+     "type": "doc",
+     "version": 1,
+     "content": [
+       {{
+         "type": "paragraph",
+         "content": [{{ "text": "Resumen de la prueba aquí", "type": "text" }}]
+       }}
+     ]
+   }},
+   "pasos": []
 
 HISTORIA DE USUARIO A ANALIZAR:
 {documento}

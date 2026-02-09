@@ -329,14 +329,24 @@ async def process_single_file(filepath: Path) -> dict | None:
                     descripcion_ia = test_item.get('descripcion') or ""
                     pasos_ia = test_item.get('pasos', [])
 
-                    payload_test = {
-                        "fields": {
-                            "project": {"key": ISSUE_KEY.split('-')[0]},
-                            "summary": f"{titulo_ia} | {hu_name}",
-                            "description": descripcion_ia,
-                            "issuetype": {"name": "Test"}
+                    descripcion_ia = test_item.get('descripcion')
+
+                    # Si por alguna razón la IA mandó texto plano, este pequeño bloque lo rescata:
+                    if isinstance(descripcion_ia, str):
+                        descripcion_ia = {
+                            "type": "doc",
+                            "version": 1,
+                            "content": [{"type": "paragraph", "content": [{"text": descripcion_ia, "type": "text"}]}]
                         }
-                    }
+
+                        payload_test = {
+                            "fields": {
+                                "project": {"key": ISSUE_KEY.split('-')[0]},
+                                "summary": f"{titulo_ia} | {hu_name}",
+                                "description": descripcion_ia, # <--- Ahora es un objeto ADF
+                                "issuetype": {"name": "Test"}
+                            }
+                        }
                     
                     async with httpx.AsyncClient(auth=auth) as client:
                         resp = await client.post(f"{JIRA_URL}/rest/api/3/issue", json=payload_test)
