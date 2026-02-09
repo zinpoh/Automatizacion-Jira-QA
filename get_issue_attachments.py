@@ -309,42 +309,59 @@ async def process_single_file(filepath: Path) -> dict | None:
             # ¡CAMBIO CLAVE AQUÍ! 
             # Ya no necesitas extraer doc_text ni armar el prompt.
             # Solo pasas la ruta y el ticket, iachat hace el resto y devuelve un STR.
-            ai_response = await asyncio.to_thread(send_chat, str(filepath), ISSUE_KEY)
+            ai_response_str = await asyncio.to_thread(send_chat, str(filepath), ISSUE_KEY)
             
-            if not ai_response:
+            if not ai_response_str:
                 print("   [Error] La IA no devolvió respuesta.")
                 return None
 
             try:
                 # Convertimos el STR que devuelve iachat en un DICT (JSON)
-                data = json.loads(ai_response)
+                data = json.loads(ai_response_str)
                 
                 token_xray = await obtener_xray_token()
                 auth = HTTPBasicAuth(JIRA_USER, JIRA_TOKEN)
 
                 for test_item in data.get('tests', []):
+
+                    # BLINDAJE: Si la IA se equivoca de nombre, .get() lo salva
+                    titulo_ia = test_item.get('titulo') or test_item.get('title') or "Punto de Prueba"
+                    descripcion_ia = test_item.get('descripcion') or ""
+                    pasos_ia = test_item.get('pasos', [])
+
                     payload_test = {
                         "fields": {
                             "project": {"key": ISSUE_KEY.split('-')[0]},
-                            "summary": f"{test_item['titulo']} | {hu_name}",
-                            "description": test_item.get('descripcion', ''),
+                            "summary": f"{titulo_ia} | {hu_name}",
+                            "description": descripcion_ia,
                             "issuetype": {"name": "Test"}
                         }
                     }
                     
                     async with httpx.AsyncClient(auth=auth) as client:
                         resp = await client.post(f"{JIRA_URL}/rest/api/3/issue", json=payload_test)
+                        
                         if resp.status_code == 201:
                             test_key = resp.json().get("key")
+                            # INYECTAMOS LOS PASOS Y VINCULAMOS AL PLAN
                             await inyectar_pasos_xray(test_key, test_item['pasos'], token_xray)
                             await vincular_test_a_plan(tp_key, test_key, token_xray)
-                            print(f"      ✅ {test_item['titulo']} -> Creado y vinculado.")
+                            print(f"      ✅ {titulo_ia} -> Creado y vinculado.")
+                        else:
+                            print(f"      ❌ Error al crear {titulo_ia}: {resp.text}")
 
             except json.JSONDecodeError as je:
                 print(f"   [Error JSON] No se pudo parsear la respuesta: {je}")
 
-        return {"archivo": filepath.name, "tp_key": tp_key}
-
+        # Generamos la URL del Test Plan para el reporte del correo
+        tp_url = f"{JIRA_URL}/browse/{tp_key}" if tp_key else None
+        
+        return {
+            "archivo": filepath.name, 
+            "tp_key": tp_key, 
+            "tp_url": tp_url  # <--- Agregamos esto para que el mail tenga el link
+        }
+    
     except Exception as e:
         print(f"   [Error Interno] {e}")
         return None

@@ -1,5 +1,4 @@
 import os
-import json # Sirve para que la respuesta de la IA se convierta en datos manejables
 from openai import OpenAI
 from services.process_doc import ProcessDOC # Importamos tu orquestador que usa la Factory
 
@@ -70,7 +69,12 @@ def send_chat(file_path: str, name_issue: str) -> str:
                     {
                         "role": "user",
                         # Aquí pasamos el prompt completo
-                        "content": prompt_completo 
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": prompt_completo
+                            }
+                        ]
                     }
             ],
             temperature=0.1 # Sirve para que la IA sea más precisa y no invente formatos raros
