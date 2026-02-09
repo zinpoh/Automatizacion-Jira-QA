@@ -1,74 +1,97 @@
 import os
-from pypdf import PdfReader
+import json # Sirve para que la respuesta de la IA se convierta en datos manejables
 from openai import OpenAI
+from services.process_doc import ProcessDOC # Importamos tu orquestador que usa la Factory
+
 
 # ******************************************************************
-# 1. BASE DEL PROMPT (Ahora como una plantilla sin la variable issue)
-# Usamos un marcador de posición, como {issue_code}, en lugar de una f-string
-# que se evaluaría de inmediato.
+# 1. PLANTILLA TÉCNICA (JSON para Xray)
+# ******************************************************************
 texto_plantilla = """
-NECESITO QUE HAGAS LO SIGUIENTE:
-ANALIZA LA HISTORIA DE USUARIO PROPORCIONADA A CONTINUACIÓN. IDENTIFICA LOS REQUISITOS CLAVE Y GENERA UNA LISTA DE CASOS DE PRUEBA (TEST CASES) CUBRIENDO ESCENARIOS POSITIVOS, NEGATIVOS Y DE BORDE.
-EL FORMATO DE RESPUESTA DEBE SER CSV PURO, UTILIZANDO ÚNICAMENTE EL PUNTO Y COMA (;) COMO DELIMITADOR. NO INCLUIR ENCABEZADOS, INTRODUCCIONES, CONCLUSIONES O CUALQUIER TEXTO ADICIONAL FUERA DEL CONTENIDO CSV.
+ACTÚA COMO UN EXPERTO EN QA AUTOMATION. 
+ANALIZA LA HISTORIA DE USUARIO Y GENERA UN PLAN DE PRUEBAS TÉCNICO EN JSON.
 
-EL RESULTADO DEBE CONTENER EXACTAMENTE 11 COLUMNAS CON LOS SIGUIENTES CAMPOS (ENCABEZADOS) EN ESTE ORDEN:
-1. ID del Caso: Formato numero_correlativo_{issue_code} (Ej: 1_{issue_code}).
-2. Módulo/Funcionalidad: Característica específica probada.
-3. Descripción/Objetivo: Breve explicación de la validación.
-4. Precondiciones: Requisitos previos a la ejecución.
-5. Pasos de Ejecución: Acciones detalladas a seguir.
-6. Resultado Esperado: La respuesta esperada del sistema.
-7. Resultado Actual: Debe contener la palabra RELLENAR.
-8. Estado (Status): Debe contener la palabra NO EJECUTADO.
-9. ID del Defecto (si aplica): Debe contener la palabra RELLENAR.
-10. Fecha de Ejecución: Debe contener la palabra RELLENAR.
-11. Recursos: Debe contener la palabra RELLENAR.
+REQUISITOS OBLIGATORIOS:
+1. Responde ÚNICAMENTE el objeto JSON puro.
+2. Deben ser exactamente estos 6 tests:
+   - ALCANCE | {issue_code}
+   - ESTRATEGIAS | {issue_code}
+   - CRITERIOS | {issue_code}
+   - ENTREGABLES | {issue_code}
+   - ENTORNO | {issue_code}
+   - RIESGOS | {issue_code}
+3. Cada test debe tener una lista de "pasos" con: "accion", "datos" y "resultado".
 
-LOS CAMPOS DEBEN DE IR EN LA PRIMERA FILA
-
-LA HISTORIA DE USUARIO ES LA SIGUIENTE:
-
+HISTORIA DE USUARIO A ANALIZAR:
+{documento}
 """
 
 # ******************************************************************
-def send_chat(text_doc: str, name_issue: str) -> str:
+# 2. FUNCIÓN MAESTRA
+# ******************************************************************
+def send_chat(file_path: str, name_issue: str) -> dict:
+    """
+    Coordina todo: Lee el archivo con tu ProcessDOC (Factory) 
+    y obtiene los 6 tests de la IA.
+    """
     try:
+
+        # --- PASO 1: LEER EL DOCUMENTO (Tu estructura) ---
+        # Usamos tu clase ProcessDOC que ya sabe usar la Factory y los Readers concretos
+        lector = ProcessDOC(file_path)
+        texto_hu = lector.process()
+
+        if not texto_hu or "Error" in texto_hu:
+            print(f"   [Error] No se pudo obtener texto del archivo: {file_path}")
+            return {"tests": []}
         
-        # 2. CONSTRUYE EL PROMPT: Inserta el name_issue en la plantilla
-        # Usamos .format() o una f-string para reemplazar el marcador {issue_code}
-        # y luego concatenamos el texto del documento.
-        
-        # Primero formateamos la plantilla con el valor de name_issue
-        prompt_formateado = texto_plantilla.format(issue_code=name_issue)
-        
-        # Ahora concatenamos la información completa
-        prompt_completo = prompt_formateado + text_doc
-        
-        # generamos la consulta a chatgpt
+
+        # --- PASO 2: CONFIGURAR LA IA ---
         client = OpenAI(
-        base_url="https://openrouter.ai/api/v1",
-        api_key= os.getenv('OPENROUTER_APIKEY'),
+            base_url="https://openrouter.ai/api/v1",
+            api_key=os.getenv('OPENROUTER_APIKEY'), # Sirve para autenticarse con tu API KEY de los Secrets
+        )
+        
+        # 1. Construimos el prompt usando .format()
+        # Aquí ya estamos metiendo el issue_code Y el texto_hu (documento)
+        prompt_completo = texto_plantilla.format(
+            issue_code=name_issue, 
+            documento=texto_hu
         )
 
+        # --- PASO 3: CONSULTA ---
         completion = client.chat.completions.create(
-        extra_headers={
-            "HTTP-Referer": "<YOUR_SITE_URL>",
-            "X-Title": "<YOUR_SITE_NAME>",
-        },
-        extra_body={},
-        model="google/gemma-3-4b-it:free",
-        messages=[
+            extra_headers={
+                "HTTP-Referer": "<YOUR_SITE_URL>",
+                "X-Title": "<YOUR_SITE_NAME>",
+            },
+            extra_body={},
+            model="google/gemma-3-4b-it:free",
+            messages=[
                     {
                         "role": "user",
                         # Aquí pasamos el prompt completo
                         "content": prompt_completo 
                     }
-                ]
+            ],
+            temperature=0.1 # Sirve para que la IA sea más precisa y no invente formatos raros
         )
         # la respuesta la podemos almacenar en una variable
-        csv_text = completion.choices[0].message.content
-        return csv_text
+        ai_text = completion.choices[0].message.content
         
-    except FileNotFoundError:
-        # ... (código de manejo de errores omitido por brevedad)
-        return ""
+        
+        # --- PASO DE LIMPIEZA  ---
+        start = ai_text.find('{')
+        end = ai_text.rfind('}') + 1
+        
+        # Corregido: start != -1 (para verificar que sí encontró una llave)
+        if start !=1 and end !=0:
+            return json.loads(ai_text[start:end])
+
+        # Si no se encontró JSON, devolvemos una estructura vacía para evitar errores
+        return {"tests": []}
+        
+    except Exception as e:
+        # Si falla la conexión o cualquier otra cosa, imprimimos el error y retornamos vacío
+        print(f"   [Error iachat] Falló el proceso: {e}")
+        return {"tests": []}
