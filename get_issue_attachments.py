@@ -50,11 +50,11 @@ async def obtener_xray_token():
         resp = await client.post(XRAY_URL_AUTH, json=payload)
         return resp.text.replace('"', '')
     
-async def inyectar_pasos_xray(test_key, pasos_ia, token):
+async def inyectar_pasos_xray(test_id, pasos_ia, token):
     # Usamos updateTestSteps que es la mutación estándar para Xray Cloud
     query = """
-    mutation($key: String!, $steps: [TestStepUpdateInput]!) {
-        updateTestSteps(issueId: $key, steps: $steps) { 
+    mutation($id: String!, $steps: [TestStepUpdateInput]!) {
+        updateTestSteps(issueId: $id, steps: $steps) { 
             id 
         }
     }
@@ -82,7 +82,7 @@ async def inyectar_pasos_xray(test_key, pasos_ia, token):
     try:
         async with httpx.AsyncClient() as client:
             resp = await client.post(XRAY_URL_GRAPHQL, 
-                json={"query": query, "variables": {"key": test_key, "steps": formatted_steps}}, 
+                json={"query": query, "variables": {"id": str(test_id), "steps": formatted_steps}}, 
                 headers=headers,
                 timeout=30.0
             )
@@ -90,7 +90,7 @@ async def inyectar_pasos_xray(test_key, pasos_ia, token):
             # Si Xray devuelve errores dentro del JSON (200 OK con errores internos)
             resp_json = resp.json()
             if "errors" in resp_json:
-                print(f"      ⚠️ Xray GraphQL Error en {test_key}: {resp_json['errors'][0]['message']}")
+                print(f"      ⚠️ Xray GraphQL Error en {test_id}: {resp_json['errors'][0]['message']}")
             elif resp.status_code != 200:
                 print(f"      ⚠️ Error HTTP Xray {resp.status_code}: {resp.text}")
     except Exception as e:
@@ -154,7 +154,7 @@ async def crear_y_vincular_test_plan_xray(parent_key: str, subtask_key: str):
             
             link_resp = await client.post(url_link, json=link_payload, headers=headers)
             if link_resp.status_code == 201:
-                print(f"   -> [Jira] Vinculado exitosamente: {tp_key} <-> {subtask_key}")
+                print(f"   -> [Jira] Vinculado exitosamente: {tp_id} <-> {subtask_key}")
             else:
                 print(f"   [Error Link] No se pudo vincular: {link_resp.text}")
 
@@ -455,16 +455,14 @@ async def process_single_file(filepath: Path) -> dict | None:
         return None
 
 async def vincular_test_a_plan(plan_id, test_id, token):
-    """Asocia un Test a un Test Plan en Xray via GraphQL."""
+    """Asocia un Test a un Test Plan en Xray via GraphQL usando IDs numéricos."""
     query = """
     mutation($planId: String!, $testIds: [String]!) {
         addTestsToTestPlan(testPlanId: $planId, testIssueIds: $testIds) {
             addedTests
-            warning
         }
     }
     """
-    
     # CORRECCIÓN: Usar los nombres de argumentos correctos (plan_key y test_key)
     variables = {
         "planId": str(plan_id), 
@@ -476,7 +474,9 @@ async def vincular_test_a_plan(plan_id, test_id, token):
         async with httpx.AsyncClient() as client:
             resp = await client.post(XRAY_URL_GRAPHQL, 
                                     json={"query": query, "variables": variables}, 
-                                    headers=headers)
+                                    headers=headers
+                                    timeout=30.0
+                                    )
         
             resp_json = resp.json()
 
@@ -484,9 +484,7 @@ async def vincular_test_a_plan(plan_id, test_id, token):
                 error_detail = resp_json["errors"][0]["message"]
                 print(f"      ❌ Error Xray GraphQL: {error_detail}")
             else:
-                res_data = resp_json.get("data", {}).get("addTestsToTestPlan", {})
-                if res_data.get("addedTests"):
-                    print(f"      🔗 [Vínculo OK] Test {test_id} añadido al Plan {plan_id}")
+                print(f"      🔗 [Vínculo OK] Test ID {test_id} -> Plan ID {plan_id}")
 
     except Exception as e:
         print(f"      ❌ Fallo crítico en vincular_test_a_plan: {e}")
