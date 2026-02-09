@@ -141,6 +141,7 @@ async def crear_y_vincular_test_plan_xray(parent_key: str, subtask_key: str):
                 print(f"   [Error Xray] No se pudo crear Test Plan: {response.text}")
                 return None
             
+            tp_id = response.json().get("id") 
             tp_key = response.json().get("key")
             print(f"   -> [Xray] Test Plan creado: {tp_key} (Vence: {fecha_fin})")
 
@@ -157,7 +158,7 @@ async def crear_y_vincular_test_plan_xray(parent_key: str, subtask_key: str):
             else:
                 print(f"   [Error Link] No se pudo vincular: {link_resp.text}")
 
-            return tp_key
+            return tp_key, tp_id
 
     except Exception as e:
         print(f"   [Error] Falló el flujo de creación de Test Plan: {e}")
@@ -423,7 +424,9 @@ async def process_single_file(filepath: Path) -> dict | None:
                             resp = await client.post(f"{JIRA_URL}/rest/api/3/issue", json=payload_test)
             
                             if resp.status_code == 201:
-                                test_key = resp.json().get("key")
+                                res_json = resp.json()
+                                test_key = res_json.get("key")
+                                test_id = res_json.get("id")
                                 # Inyectamos pasos en Xray y vinculamos al Plan
                                 await inyectar_pasos_xray(test_key, pasos_ia, token_xray)
                                 await vincular_test_a_plan(tp_key, test_key, token_xray)
