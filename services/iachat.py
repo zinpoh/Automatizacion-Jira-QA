@@ -1,4 +1,5 @@
 import os
+import time
 from openai import OpenAI
 from services.process_doc import ProcessDOC # Importamos tu orquestador que usa la Factory
 
@@ -72,29 +73,26 @@ def send_chat(file_path: str, name_issue: str) -> str:
         )
 
         # --- PASO 3: CONSULTA ---
-        completion = client.chat.completions.create(
-            extra_headers={
-                "HTTP-Referer": "<YOUR_SITE_URL>",
-                "X-Title": "<YOUR_SITE_NAME>",
-            },
-            extra_body={},
-            model="google/gemma-3-4b-it:free",
-            messages=[
-                    {
-                        "role": "user",
-                        # Aquí pasamos el prompt completo
-                        "content": [
-                            {
-                                "type": "text",
-                                "text": prompt_completo
-                            }
-                        ]
-                    }
-            ],
-            temperature=0.1 # Sirve para que la IA sea más precisa y no invente formatos raros
-        )
-        # la respuesta la podemos almacenar en una variable
-        ai_text = completion.choices[0].message.content
+        max_retries = 3
+        for attempt in range(max_retries):
+            try:
+                completion = client.chat.completions.create(
+                    extra_headers={
+                        "HTTP-Referer": "<YOUR_SITE_URL>",
+                        "X-Title": "<YOUR_SITE_NAME>",
+                    },
+                    model="google/gemma-3-4b-it:free", # Tu modelo correcto
+                    messages=[{"role": "user", "content": prompt_completo}],
+                    temperature=0.1
+                )
+                ai_text = completion.choices[0].message.content
+                break # Si tiene éxito, salimos del bucle
+            except Exception as e:
+                if "429" in str(e) and attempt < max_retries - 1:
+                    print(f"   ⚠️ Límite de IA alcanzado. Reintentando en 10s... (Intento {attempt+1})")
+                    time.sleep(10) # Pausa para que el rate-limit se limpie
+                    continue
+                raise e # Si es otro error o agotamos intentos, lanzamos la excepción
         
         
         # --- PASO 4 LIMPIEZA SEGURA ---
