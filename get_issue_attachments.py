@@ -455,7 +455,7 @@ async def vincular_test_a_plan(plan_key, test_key, token):
     query = """
     mutation($planKey: String!, $testKeys: [String]!) {
         addTestsToTestPlan(issueId: $planKey, testIssueIds: $testKeys) {
-            addedTestIssueIds
+            addedTests
             warning
         }
     }
