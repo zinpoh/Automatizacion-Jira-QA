@@ -578,7 +578,7 @@ async def main():
         
                 # Pausa de 2 segundos entre archivos para evitar el Error 429
                 print(f"   ...Esperando 2 segundos para el siguiente archivo...")
-                await asyncio.sleep(2) 
+                await asyncio.sleep(15) 
         else:
             print("   -> No hay archivos 'hu' para procesar.")
         
