@@ -158,7 +158,7 @@ async def crear_y_vincular_test_plan_xray(parent_key: str, subtask_key: str):
             else:
                 print(f"   [Error Link] No se pudo vincular: {link_resp.text}")
 
-            return tp_key, tp_id
+            return tp_key
 
     except Exception as e:
         print(f"   [Error] Falló el flujo de creación de Test Plan: {e}")
@@ -319,6 +319,7 @@ async def process_single_file(filepath: Path) -> dict | None:
     hu_name = filepath.stem
     print(f"\n--- Procesando HU: {hu_name} ---")
     tp_key = None
+    tp_id = 11141
 
     try:
         # 1. Crear carpetas locales
@@ -332,7 +333,7 @@ async def process_single_file(filepath: Path) -> dict | None:
             sub_key = await asyncio.to_thread(crear_subtarea_jira, ISSUE_KEY, titulo)
             if sub_key and titulo == "Estrategia de Pruebas":
                 # CAMBIO AQUÍ: Capturamos los dos valores por separado
-                tp_key, tp_id = await crear_y_vincular_test_plan_xray(ISSUE_KEY, sub_key)
+                tp_key = await crear_y_vincular_test_plan_xray(ISSUE_KEY, sub_key)
 
         # ---------------------------------------------------------------------
         # 3. INTELIGENCIA: Crear los 6 Tests dentro del Test Plan (tp_key)
