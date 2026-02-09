@@ -454,17 +454,36 @@ async def vincular_test_a_plan(plan_key, test_key, token):
     """Asocia un Test a un Test Plan en Xray via GraphQL."""
     query = """
     mutation($planKey: String!, $testKeys: [String]!) {
-        addTestsToTestPlan(issueId: $planKey, testIssueIds: $testKeys) {
+        addTestsToTestPlan(testPlanId: $planKey, testIssueIds: $testKeys) {
             addedTestIssueIds
+            warning
         }
     }
     """
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-    async with httpx.AsyncClient() as client:
-        await client.post(XRAY_URL_GRAPHQL, 
-                         json={"query": query, "variables": {"planKey": plan_key, "testKeys": [test_key]}}, 
-                         headers=headers)
+    try:
+        async with httpx.AsyncClient() as client:
+            resp = await client.post(XRAY_URL_GRAPHQL, 
+                            json={"query": query, "variables": {"planKey": plan_key, "testKeys": [test_key]}}, 
+                            headers=headers)
+        
+            # Agregamos este print para ver si Xray nos está diciendo algo importante
+            resp_json = resp.json()
 
+            # Si hay errores en la respuesta de GraphQL
+            if "errors" in resp_json:
+                error_detail = resp_json["errors"][0]["message"]
+                print(f"      ❌ Error Xray: No se pudo vincular {test_key} al plan {plan_key}: {error_detail}")
+            else:
+                # Si todo sale bien, Xray devuelve los IDs agregados
+                res_data = resp_json.get("data", {}).get("addTestsToTestPlan", {})
+                if res_data.get("addedTestIssueIds"):
+                    print(f"      🔗 [Vínculo OK] {test_key} ahora es parte de {plan_key}")
+                else:
+                    print(f"      ⚠️ Xray no devolvió error, pero el test {test_key} no se agregó al plan.")
+
+    except Exception as e:
+        print(f"      ❌ Fallo crítico en vincular_test_a_plan: {e}")
 async def main():
 
     """Función principal asíncrona que coordina todas las tareas. (Orquesta la descarga, creación de carpetas y notificación)"""
