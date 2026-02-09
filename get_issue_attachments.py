@@ -51,29 +51,50 @@ async def obtener_xray_token():
         return resp.text.replace('"', '')
     
 async def inyectar_pasos_xray(test_key, pasos_ia, token):
+    # Usamos updateTestSteps que es la mutación estándar para Xray Cloud
     query = """
     mutation($key: String!, $steps: [TestStepInput]!) {
-        updateTest(issueId: $key, steps: $steps) { issueId }
+        updateTestSteps(issueId: $key, steps: $steps) { 
+            id 
+        }
     }
     """
     # Agregamos una limpieza rápida (.replace('\n', ' ')) a cada campo
-    formatted_steps = [
-        {
-            "action": str(s.get("accion", "")).replace('\n', ' ').strip(), 
-            "data": str(s.get("datos", "")).replace('\n', ' ').strip(), 
-            "result": str(s.get("resultado", "")).replace('\n', ' ').strip()
-        } 
-        for s in pasos_ia if isinstance(s, dict)
-    ]
+    formatted_steps = []
+    for s in pasos_ia:
+        if isinstance(s, dict):
+            # Limpieza extrema de strings para evitar errores de parseo
+            action = str(s.get("accion") or s.get("action") or "").strip()
+            data = str(s.get("datos") or s.get("data") or "").strip()
+            result = str(s.get("resultado") or s.get("result") or "").strip()
+            
+            if action: # Solo agregamos pasos que tengan contenido
+                formatted_steps.append({
+                    "action": action,
+                    "data": data,
+                    "result": result
+                })
+
+    if not formatted_steps:
+        return
     
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-    async with httpx.AsyncClient() as client:
-        resp = await client.post(XRAY_URL_GRAPHQL, 
-                                 json={"query": query, "variables": {"key": test_key, "steps": formatted_steps}}, 
-                                 headers=headers)
-        # Opcional: imprimir si hubo error en los pasos
-        if resp.status_code != 200:
-            print(f"      ⚠️ Error inyectando pasos en {test_key}: {resp.text}")
+    try:
+        async with httpx.AsyncClient() as client:
+            resp = await client.post(XRAY_URL_GRAPHQL, 
+                json={"query": query, "variables": {"key": test_key, "steps": formatted_steps}}, 
+                headers=headers,
+                timeout=30.0
+            )
+            
+            # Si Xray devuelve errores dentro del JSON (200 OK con errores internos)
+            resp_json = resp.json()
+            if "errors" in resp_json:
+                print(f"      ⚠️ Xray GraphQL Error en {test_key}: {resp_json['errors'][0]['message']}")
+            elif resp.status_code != 200:
+                print(f"      ⚠️ Error HTTP Xray {resp.status_code}: {resp.text}")
+    except Exception as e:
+        print(f"      ⚠️ Fallo crítico inyectando pasos: {e}")
 
 async def crear_y_vincular_test_plan_xray(parent_key: str, subtask_key: str):
     """
@@ -333,11 +354,14 @@ async def process_single_file(filepath: Path) -> dict | None:
                 token_xray = await obtener_xray_token()
                 auth = HTTPBasicAuth(JIRA_USER, JIRA_TOKEN)
 
-                for test_item in data.get('tests', []):
-                    # =========================================================================
-                    # 1. EXTRACCIÓN Y LIMPIEZA QUIRÚRGICA (EL CAMINO AL ÉXITO)
-                    # =========================================================================
-                    
+                # =========================================================================
+                # 1. EXTRACCIÓN Y LIMPIEZA QUIRÚRGICA (EL CAMINO AL ÉXITO)
+                # =========================================================================
+                # 1. Definir variables de respaldo para que siempre existan
+                titulo_limpio = "Punto de Prueba"
+                payload_test = {}
+                
+                for test_item in data.get('tests', []):            
                     # Aseguramos que el item sea un diccionario para evitar el error 'titulo'
                     if not isinstance(test_item, dict):
                         print(f"      ⚠️ Saltando item inválido (no es un objeto): {test_item}")
@@ -351,6 +375,8 @@ async def process_single_file(filepath: Path) -> dict | None:
                     # LIMPIEZA DE TÍTULO: Jira falla (400) si hay saltos de línea (\n) en el summary
                     titulo_limpio = str(titulo_raw).replace('\n', ' ').replace('\r', ' ').strip()
                     summary_final = f"{titulo_limpio} | {hu_name}"[:250] # Límite de seguridad 255 chars
+
+                    
 
                     # TRADUCTOR TEXTO A ADF: Garantizamos que la descripción sea un objeto válido
                     def limpiar_para_adf(dato):
