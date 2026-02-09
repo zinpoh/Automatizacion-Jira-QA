@@ -474,24 +474,33 @@ async def vincular_test_a_plan(plan_id, test_id, token):
     }
 
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-    try:
-        async with httpx.AsyncClient() as client:
-            resp = await client.post(XRAY_URL_GRAPHQL, 
-                                    json={"query": query, "variables": variables}, 
-                                    headers=headers,
-                                    timeout=30.0
-                                    )
+    for intento in range(3):    
+        try:
+            async with httpx.AsyncClient() as client:
+                resp = await client.post(XRAY_URL_GRAPHQL, 
+                                        json={"query": query, "variables": variables}, 
+                                        headers=headers,
+                                        timeout=30.0
+                                        )
         
-            resp_json = resp.json()
+                resp_json = resp.json()
 
-            if "errors" in resp_json:
-                error_detail = resp_json["errors"][0]["message"]
-                print(f"      ❌ Error Xray GraphQL: {error_detail}")
-            else:
-                print(f"      🔗 [Vínculo OK] Test ID {test_id} -> Plan ID {plan_id}")
-
-    except Exception as e:
-        print(f"      ❌ Fallo crítico en vincular_test_a_plan: {e}")
+                if "errors" in resp_json:
+                    error_msg = resp_json["errors"][0]["message"]
+                    # Si el error es de permisos/existencia, esperamos 2 segundos y reintentamos
+                    if "does not exist" in error_msg.lower() and intento < 2:
+                        print(f"      ⏳ Esperando indexación de Jira para Test {test_id}...")
+                        await asyncio.sleep(2)
+                        continue
+                        print(f"      ❌ Error Xray GraphQL: {error_msg}")
+                else:
+                    print(f"      🔗 [Vínculo OK] Test {test_id} -> Plan {plan_id}")
+                        
+                return True
+        except Exception as e:
+                print(f"      ❌ Fallo en intento {intento + 1}: {e}")
+                await asyncio.sleep(1)
+    return False
 
 async def main():
 
