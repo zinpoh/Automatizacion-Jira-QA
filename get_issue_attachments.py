@@ -331,7 +331,8 @@ async def process_single_file(filepath: Path) -> dict | None:
         for titulo in subtareas:
             sub_key = await asyncio.to_thread(crear_subtarea_jira, ISSUE_KEY, titulo)
             if sub_key and titulo == "Estrategia de Pruebas":
-                tp_key = await crear_y_vincular_test_plan_xray(ISSUE_KEY, sub_key)
+                # CAMBIO AQUÍ: Capturamos los dos valores por separado
+                tp_key, tp_id = await crear_y_vincular_test_plan_xray(ISSUE_KEY, sub_key)
 
         # ---------------------------------------------------------------------
         # 3. INTELIGENCIA: Crear los 6 Tests dentro del Test Plan (tp_key)
@@ -428,8 +429,8 @@ async def process_single_file(filepath: Path) -> dict | None:
                                 test_key = res_json.get("key")
                                 test_id = res_json.get("id")
                                 # Inyectamos pasos en Xray y vinculamos al Plan
-                                await inyectar_pasos_xray(test_key, pasos_ia, token_xray)
-                                await vincular_test_a_plan(tp_key, test_key, token_xray)
+                                await inyectar_pasos_xray(test_id, pasos_ia, token_xray)
+                                await vincular_test_a_plan(tp_id, test_id, token_xray)
                                 print(f"      ✅ {titulo_limpio} -> Creado y vinculado ({test_key}).")
                             else:
                                 # Aquí verás exactamente por qué Jira rechaza la petición si llega a pasar
@@ -453,11 +454,11 @@ async def process_single_file(filepath: Path) -> dict | None:
         print(f"   [Error Interno] {e}")
         return None
 
-async def vincular_test_a_plan(plan_key, test_key, token):
+async def vincular_test_a_plan(plan_id, test_id, token):
     """Asocia un Test a un Test Plan en Xray via GraphQL."""
     query = """
-    mutation($planKey: String!, $testKeys: [String]!) {
-        addTestsToTestPlan(issueId: $planKey, testIssueIds: $testKeys) {
+    mutation($planId: String!, $testIds: [String]!) {
+        addTestsToTestPlan(testPlanId: $planId, testIssueIds: $testIds) {
             addedTests
             warning
         }
@@ -466,8 +467,8 @@ async def vincular_test_a_plan(plan_key, test_key, token):
     
     # CORRECCIÓN: Usar los nombres de argumentos correctos (plan_key y test_key)
     variables = {
-        "planKey": str(plan_key), 
-        "testKeys": [str(test_key)]
+        "planId": str(plan_id), 
+        "testIds": [str(test_id)]
     }
 
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
@@ -481,18 +482,15 @@ async def vincular_test_a_plan(plan_key, test_key, token):
 
             if "errors" in resp_json:
                 error_detail = resp_json["errors"][0]["message"]
-                print(f"      ❌ Error Xray: No se pudo vincular {test_key} al plan {plan_key}: {error_detail}")
+                print(f"      ❌ Error Xray GraphQL: {error_detail}")
             else:
-                # CORRECCIÓN: Xray devuelve 'addedTests' según tu error anterior
                 res_data = resp_json.get("data", {}).get("addTestsToTestPlan", {})
                 if res_data.get("addedTests"):
-                    print(f"      🔗 [Vínculo OK] {test_key} ahora es parte de {plan_key}")
-                else:
-                    print(f"      ⚠️ Xray no devolvió error, pero el test {test_key} no parece haberse agregado.")
+                    print(f"      🔗 [Vínculo OK] Test {test_id} añadido al Plan {plan_id}")
 
     except Exception as e:
         print(f"      ❌ Fallo crítico en vincular_test_a_plan: {e}")
-        
+
 async def main():
 
     """Función principal asíncrona que coordina todas las tareas. (Orquesta la descarga, creación de carpetas y notificación)"""
@@ -559,12 +557,19 @@ async def main():
         print("\n5. Creando estructuras de carpetas y subtareas...")
         files_to_process = [p for p in target_path.iterdir() if p.is_file() and 'hu' in p.name.lower()]
         
+        archivos_generados = []
         if files_to_process:
-            processed_results = await asyncio.gather(*(process_single_file(f) for f in files_to_process))
-            archivos_generados = [name for name in processed_results if name is not None]
+            for f in files_to_process:
+                # Procesamos uno por uno para no saturar la API de la IA
+                resultado = await process_single_file(f)
+                if resultado:
+                    archivos_generados.append(resultado)
+        
+                # Pausa de 2 segundos entre archivos para evitar el Error 429
+                print(f"   ...Esperando 2 segundos para el siguiente archivo...")
+                await asyncio.sleep(2) 
         else:
             print("   -> No hay archivos 'hu' para procesar.")
-            archivos_generados = []
         
         # --- FASE 4: NOTIFICACIÓN FINAL y REPORTE ---
         if archivos_generados:
