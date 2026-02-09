@@ -29,7 +29,7 @@ HISTORIA DE USUARIO A ANALIZAR:
 # ******************************************************************
 # 2. FUNCIÓN MAESTRA
 # ******************************************************************
-def send_chat(file_path: str, name_issue: str) -> dict:
+def send_chat(file_path: str, name_issue: str) -> str:
     """
     Coordina todo: Lee el archivo con tu ProcessDOC (Factory) 
     y obtiene los 6 tests de la IA.
@@ -41,10 +41,8 @@ def send_chat(file_path: str, name_issue: str) -> dict:
         lector = ProcessDOC(file_path)
         texto_hu = lector.process()
 
-        # Validación de seguridad: si texto_hu es un diccionario (error de lectura), salimos
-        if isinstance(texto_hu, dict) or not texto_hu or "Error" in texto_hu:
-            print(f"   [Error] Contenido no válido para procesar en {file_path}")
-            return {"tests": []}
+        if not texto_hu or "Error" in texto_hu:
+            return ""
         
 
         # --- PASO 2: CONFIGURAR LA IA ---
@@ -81,7 +79,7 @@ def send_chat(file_path: str, name_issue: str) -> dict:
         ai_text = completion.choices[0].message.content
         
         
-        # --- PASO DE LIMPIEZA SEGURO ---
+        # --- PASO 4 LIMPIEZA SEGURA ---
         # Verificamos que ai_text sea realmente un String antes de usar .find()
         if isinstance(ai_text, str):
             start = ai_text.find('{')
@@ -89,12 +87,11 @@ def send_chat(file_path: str, name_issue: str) -> dict:
             
             if start != -1 and end != 0:
                 # # Esto sirve para convertir el texto final en los datos que Jira necesita
-                return json.loads(ai_text[start:end])
-
+                return ai_text[start:end]
         # Si no se encontró JSON, devolvemos una estructura vacía para evitar errores
-        return {"tests": []}
+        return ""
         
     except Exception as e:
         # Si falla la conexión o cualquier otra cosa, imprimimos el error y retornamos vacío
         print(f"   [Error iachat] Falló el proceso: {e}")
-        return {"tests": []}
+        return ""

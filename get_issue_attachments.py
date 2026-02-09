@@ -296,10 +296,7 @@ async def process_single_file(filepath: Path) -> dict | None:
         subtareas = ["Estrategia de Pruebas", "Analisis y diseño de pruebas", "Ejecucion de pruebas"]
         
         for titulo in subtareas:
-            # Llamada a la funcion original
             sub_key = await asyncio.to_thread(crear_subtarea_jira, ISSUE_KEY, titulo)
-            
-            # Si es la subtarea de Estrategias, creamos el Test Plan de Xray dentro
             if sub_key and titulo == "Estrategia de Pruebas":
                 tp_key = await crear_y_vincular_test_plan_xray(ISSUE_KEY, sub_key)
 
@@ -307,28 +304,21 @@ async def process_single_file(filepath: Path) -> dict | None:
         # 3. INTELIGENCIA: Crear los 6 Tests dentro del Test Plan (tp_key)
         # ---------------------------------------------------------------------
         if tp_key:
-            doc_text = await asyncio.to_thread(lambda: ProcessDOC(str(filepath)).process())
+            print(f"   -> Generando la estructura basica para el Plan {tp_key}...")
+            
+            # ¡CAMBIO CLAVE AQUÍ! 
+            # Ya no necesitas extraer doc_text ni armar el prompt.
+            # Solo pasas la ruta y el ticket, iachat hace el resto y devuelve un STR.
+            ai_response = await asyncio.to_thread(send_chat, str(filepath), ISSUE_KEY)
+            
+            if not ai_response:
+                print("   [Error] La IA no devolvió respuesta.")
+                return None
 
-            prompt = f"""
-ANALIZA LA HU: {doc_text}
-GENERA UN JSON CON 6 TEST PARA EL PLAN DE PRUEBAS:
-PUNTOS: ALCANCE, ESTRATEGIAS, CRITERIOS, ENTREGABLES, ENTORNO Y RIESGOS.
-CADA TEST DEBE INCLUIR UNA LISTA DE 'PASOS' CON: ACCION, DATOS Y RESULTADO.
-JSON:
-"""
-
-        print(f"  -> Generando la estructura basica para el Plan {tp_key}...")
-        ai_response = await asyncio.to_thread(send_chat, prompt, ISSUE_KEY)
-        
-        try:
-                # Limpieza de JSON: buscamos el primer '{' y el último '}'
-                # Esto evita el error "Extra data" si la IA escribe texto antes/después.
-                start = ai_response.find('{')
-                end = ai_response.rfind('}') + 1
-                if start == -1 or end == 0:
-                    raise ValueError("No se encontró un JSON válido en la respuesta de la IA.")
+            try:
+                # Convertimos el STR que devuelve iachat en un DICT (JSON)
+                data = json.loads(ai_response)
                 
-                data = json.loads(ai_response[start:end])
                 token_xray = await obtener_xray_token()
                 auth = HTTPBasicAuth(JIRA_USER, JIRA_TOKEN)
 
@@ -350,11 +340,14 @@ JSON:
                             await vincular_test_a_plan(tp_key, test_key, token_xray)
                             print(f"      ✅ {test_item['titulo']} -> Creado y vinculado.")
 
-        except (json.JSONDecodeError, ValueError) as je:
-            print(f"   [Error JSON] No se pudo parsear la respuesta de la IA: {je}")
-            # Aquí podrías decidir si fallar o continuar
+            except json.JSONDecodeError as je:
+                print(f"   [Error JSON] No se pudo parsear la respuesta: {je}")
+
+        return {"archivo": filepath.name, "tp_key": tp_key}
+
     except Exception as e:
-        print(f"   [Error Interno IA] {e}")
+        print(f"   [Error Interno] {e}")
+        return None
 
 async def vincular_test_a_plan(plan_key, test_key, token):
     """Asocia un Test a un Test Plan en Xray via GraphQL."""
