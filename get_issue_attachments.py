@@ -141,7 +141,7 @@ async def crear_y_vincular_test_plan_xray(parent_key: str, subtask_key: str):
                 print(f"   [Error Xray] No se pudo crear Test Plan: {response.text}")
                 return None
             
-            tp_key = response.json().get("id")
+            tp_key = response.json().get("key")
             print(f"   -> [Xray] Test Plan creado: {tp_key} (Vence: {fecha_fin})")
 
             # --- PASO 7 y 8: VINCULAR (Relates to / Relacionado con) ---
@@ -489,7 +489,7 @@ async def vincular_test_a_plan(plan_key, test_key, token):
 
     except Exception as e:
         print(f"      ❌ Fallo crítico en vincular_test_a_plan: {e}")
-
+        
 async def main():
 
     """Función principal asíncrona que coordina todas las tareas. (Orquesta la descarga, creación de carpetas y notificación)"""
