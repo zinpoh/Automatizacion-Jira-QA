@@ -454,7 +454,7 @@ async def vincular_test_a_plan(plan_key, test_key, token):
     """Asocia un Test a un Test Plan en Xray via GraphQL."""
     query = """
     mutation($planKey: String!, $testKeys: [String]!) {
-        addTestsToTestPlan(testIssueIds: $planKey, testIssueIds: $testKeys) {
+        addTestsToTestPlan(issueId: $planKey, testIssueIds: $testKeys) {
             addedTestIssueIds
             warning
         }
