@@ -56,13 +56,24 @@ async def inyectar_pasos_xray(test_key, pasos_ia, token):
         updateTest(issueId: $key, steps: $steps) { issueId }
     }
     """
+    # Agregamos una limpieza rápida (.replace('\n', ' ')) a cada campo
     formatted_steps = [
-        {"action": s.get("accion", ""), "data": s.get("datos", ""), "result": s.get("resultado", "")} 
-        for s in pasos_ia
+        {
+            "action": str(s.get("accion", "")).replace('\n', ' ').strip(), 
+            "data": str(s.get("datos", "")).replace('\n', ' ').strip(), 
+            "result": str(s.get("resultado", "")).replace('\n', ' ').strip()
+        } 
+        for s in pasos_ia if isinstance(s, dict)
     ]
+    
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     async with httpx.AsyncClient() as client:
-        await client.post(XRAY_URL_GRAPHQL, json={"query": query, "variables": {"key": test_key, "steps": formatted_steps}}, headers=headers)
+        resp = await client.post(XRAY_URL_GRAPHQL, 
+                                 json={"query": query, "variables": {"key": test_key, "steps": formatted_steps}}, 
+                                 headers=headers)
+        # Opcional: imprimir si hubo error en los pasos
+        if resp.status_code != 200:
+            print(f"      ⚠️ Error inyectando pasos en {test_key}: {resp.text}")
 
 async def crear_y_vincular_test_plan_xray(parent_key: str, subtask_key: str):
     """
@@ -323,33 +334,60 @@ async def process_single_file(filepath: Path) -> dict | None:
                 auth = HTTPBasicAuth(JIRA_USER, JIRA_TOKEN)
 
                 for test_item in data.get('tests', []):
+                    # =========================================================================
+                    # 1. EXTRACCIÓN Y LIMPIEZA QUIRÚRGICA (EL CAMINO AL ÉXITO)
+                    # =========================================================================
+                    
+                    # Aseguramos que el item sea un diccionario para evitar el error 'titulo'
+                    if not isinstance(test_item, dict):
+                        print(f"      ⚠️ Saltando item inválido (no es un objeto): {test_item}")
+                        continue
 
-                    # BLINDAJE: Si la IA se equivoca de nombre, .get() lo salva
-                    titulo_ia = test_item.get('titulo') or test_item.get('title') or "Punto de Prueba"
-                    descripcion_ia = test_item.get('descripcion')
-                    pasos_ia = test_item.get('pasos', [])
+                    # Recuperamos valores con nombres alternativos por si la IA varía el idioma
+                    titulo_raw = test_item.get('titulo') or test_item.get('title') or "Punto de Prueba"
+                    desc_raw = test_item.get('descripcion') or test_item.get('description') or "Sin descripción"
+                    pasos_ia = test_item.get('pasos') if isinstance(test_item.get('pasos'), list) else []
 
-                    # 2. Formateo Forzado a ADF (Evita el Error de Atlassian)
-                    # Si la IA mandó texto, lo envolvemos en la estructura que Jira exige
-                    if isinstance(descripcion_ia, str) or not descripcion_ia:
-                        texto_final = descripcion_ia if descripcion_ia else "Sin descripción"
-                        descripcion_ia = {
-                            "type": "doc",
-                            "version": 1,
-                            "content": [
-                                {
-                                    "type": "paragraph",
-                                    "content": [{"text": texto_final, "type": "text"}]
-                                }
-                            ]
-                        }
+                    # LIMPIEZA DE TÍTULO: Jira falla (400) si hay saltos de línea (\n) en el summary
+                    titulo_limpio = str(titulo_raw).replace('\n', ' ').replace('\r', ' ').strip()
+                    summary_final = f"{titulo_limpio} | {hu_name}"[:250] # Límite de seguridad 255 chars
 
-                    # 3. Definición del Payload
+                    # TRADUCTOR TEXTO A ADF: Garantizamos que la descripción sea un objeto válido
+                    def limpiar_para_adf(dato):
+                        if isinstance(dato, str):
+                            # Eliminamos caracteres de control que rompen el JSON de Jira
+                            return dato.replace('\n', ' ').replace('\r', ' ').strip()
+                        if isinstance(dato, dict):
+                            # Si la IA mandó un objeto, intentamos sacar el texto plano para reconstruirlo nosotros
+                            content = dato.get('content', [{}])
+                            if content and isinstance(content[0], dict):
+                                inner_content = content[0].get('content', [{}])
+                                if inner_content:
+                                    return str(inner_content[0].get('text', 'Formato recuperado'))
+                        return "Contenido no procesable"
+
+                    texto_seguro = limpiar_para_adf(desc_raw)
+
+                    # Construcción manual del ADF (Esto Jira lo acepta siempre)
+                    descripcion_adf = {
+                        "type": "doc",
+                        "version": 1,
+                        "content": [
+                            {
+                                "type": "paragraph",
+                                "content": [{"text": texto_seguro, "type": "text"}]
+                            }
+                        ]
+                    }
+
+                    # =========================================================================
+                    # 2. PAYLOAD Y ENVÍO (PROTEGIDO)
+                    # =========================================================================
                     payload_test = {
                         "fields": {
                             "project": {"key": ISSUE_KEY.split('-')[0]},
-                            "summary": f"{titulo_ia} | {hu_name}",
-                            "description": descripcion_ia,
+                            "summary": summary_final,
+                            "description": descripcion_adf,
                             "issuetype": {"name": "Test"}
                         }
                     }
@@ -360,13 +398,15 @@ async def process_single_file(filepath: Path) -> dict | None:
             
                             if resp.status_code == 201:
                                 test_key = resp.json().get("key")
+                                # Inyectamos pasos en Xray y vinculamos al Plan
                                 await inyectar_pasos_xray(test_key, pasos_ia, token_xray)
                                 await vincular_test_a_plan(tp_key, test_key, token_xray)
-                                print(f"      ✅ {titulo_ia} -> Creado y vinculado.")
+                                print(f"      ✅ {titulo_limpio} -> Creado y vinculado ({test_key}).")
                             else:
+                                # Aquí verás exactamente por qué Jira rechaza la petición si llega a pasar
                                 print(f"      ❌ Error Jira ({resp.status_code}): {resp.text}")
                     except Exception as e:
-                        print(f"      ❌ Falló la comunicación para {titulo_ia}: {e}")
+                        print(f"      ❌ Falló la comunicación para {titulo_limpio}: {e}")
 
             except json.JSONDecodeError as je:
                 print(f"   [Error JSON] No se pudo parsear la respuesta: {je}")
