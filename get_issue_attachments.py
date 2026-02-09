@@ -616,8 +616,8 @@ async def main():
                     print(f"   ❌ ERROR CRÍTICO: No hubo respuesta del procesador para {f.name}.")
 
                 # Pausa de cortesía para no bloquear la API
-                print(f"   ...Esperando 15 segundos...")
-                await asyncio.sleep(15)
+                print(f"   ...Esperando 5 segundos...")
+                await asyncio.sleep(5)
 
             # --- SUB-FASE B: VINCULACIÓN MASIVA ---
             if ids_tests_para_vincular:
@@ -626,8 +626,8 @@ async def main():
                 print(f"\n🔗 Iniciando vinculación masiva al Test Plan {tp_id_global}...")
         
                 # Espera de cortesía para que Jira termine de indexar los últimos tests creados
-                print("☕ Esperando 10 segundos extra para asegurar indexación en Jira...")
-                await asyncio.sleep(10)
+                print("☕ Esperando 3 segundos extra para asegurar indexación en Jira...")
+                await asyncio.sleep(3)
 
                 for t_id in ids_tests_para_vincular:
                     # Llamamos a la función que corregimos antes (con issueId)
