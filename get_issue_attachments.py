@@ -1,57 +1,65 @@
-import os
-import sys
-import asyncio
-import json
-from pathlib import Path
-from datetime import datetime, timedelta
-import httpx # Reemplazo moderno y asíncrono de 'requests'
-from requests.auth import HTTPBasicAuth # Se mantiene para la autenticación básica
-
+import os  # Librería estándar de Python para interactuar con el sistema operativo (leer variables de entorno)
+import sys # Librería para interactuar con el intérprete (manejo de rutas y salida del sistema)
+import asyncio # Librería core para manejar la programación asíncrona (concurrencia)
+import json # Librería para codificar y decodificar datos en formato JSON
+from pathlib import Path # Clase para manipular rutas de archivos de forma orientada a objetos
+from datetime import datetime, timedelta # Clases para manejar fechas, tiempos y cálculos de duraciones
+import httpx # Librería externa (requiere pip) para realizar peticiones HTTP asíncronas
+from requests.auth import HTTPBasicAuth # Clase de la librería 'requests' para manejar credenciales de usuario/token
 
 # =========================================================================
-# IMPORTACIÓN DE SERVICIOS
+# IMPORTACIÓN DE SERVICIOS (Módulos locales de la carpeta /services)
 # =========================================================================
 try:
-    from services.process_doc import ProcessDOC
-    from services.email import enviar_email
-    from services.upload_attachment_to_jira import upload_attachment_to_jira
-    from services.iachat import send_chat
+    # Intenta importar las clases y funciones personalizadas desde los archivos en la carpeta 'services'
+    from services.process_doc import ProcessDOC # Clase para extraer texto de archivos Word/PDF
+    from services.email import enviar_email # Función para conectar con SMTP y enviar el reporte final
+    from services.upload_attachment_to_jira import upload_attachment_to_jira # Función para subir archivos a Jira
+    from services.iachat import send_chat # Función para enviar el prompt al modelo de IA
 except ImportError as e:
+    # Si falta algún archivo en 'services' o hay un error de nombre, detiene la ejecución
     print(f"ERROR CRÍTICO de importación: {e}. Verifique la estructura de carpetas de 'services'.")
-    sys.exit(1)
+    sys.exit(1) # Finaliza el script con código de error 1
 
 # =========================================================================
 
 # --- CONFIGURACIÓN DE ENTORNO ---
-JIRA_URL = os.getenv('URL_JIRA')
-JIRA_USER = os.getenv('USER_JIRA')
-JIRA_TOKEN = os.getenv('JIRA_TOKEN')
-ISSUE_KEY = os.getenv('ISSUE_KEY')
-TARGET_DIR = os.getenv('TARGET_DIR')
+# Se recuperan los valores configurados en GitHub Actions o el archivo .env del sistema
+JIRA_URL = os.getenv('URL_JIRA') # URL base de la instancia de Jira
+JIRA_USER = os.getenv('USER_JIRA') # Correo del usuario de Jira
+JIRA_TOKEN = os.getenv('JIRA_TOKEN') # API Token generado en Atlassian
+ISSUE_KEY = os.getenv('ISSUE_KEY') # ID del ticket (ej: PROY-123)
+TARGET_DIR = os.getenv('TARGET_DIR') # Ruta de la carpeta donde se guardarán los archivos
 
 # --- ENDPOINT DE BUSQUEDA DE ADJUNTOS ---
+# Construcción del URL de la API de Jira para consultar los adjuntos de un issue específico
 ATTACHMENT_ENDPOINT = f"{JIRA_URL}/rest/api/3/issue/{ISSUE_KEY}?fields=attachment"
 
 # --- VARIABLES XRAY ---
-XRAY_ID = os.getenv('XRAY_ID')
-XRAY_CLIENT = os.getenv('XRAY_CLIENT')
-XRAY_URL_AUTH = os.getenv('XRAY_URL_AUTH')
-XRAY_URL_GRAPHQL = os.getenv('XRAY_URL_GRAPHQL')
+# Credenciales específicas para la API de Xray Cloud (Test Management)
+XRAY_ID = os.getenv('XRAY_ID') # Client ID de Xray
+XRAY_CLIENT = os.getenv('XRAY_CLIENT') # Client Secret de Xray
+XRAY_URL_AUTH = os.getenv('XRAY_URL_AUTH') # URL para obtener el token de acceso (OAuth)
+XRAY_URL_GRAPHQL = os.getenv('XRAY_URL_GRAPHQL') # URL del endpoint de GraphQL de Xray
 
-attachments = []
-
-
-
+attachments = [] # Lista global para almacenar la información de los adjuntos encontrados
 
 # --- AUXILIARES XRAY ---
+
 async def obtener_xray_token():
-    payload = {"client_id": os.getenv('XRAY_ID'), "client_secret": os.getenv('XRAY_CLIENT')}
+    """Esta función se encarga de autenticarse con Xray y retornar un token Bearer temporal."""
+    # Prepara las credenciales en un diccionario para el cuerpo de la petición
+    payload = {"client_id": XRAY_ID, "client_secret": XRAY_CLIENT}
+    # Abre un cliente HTTP asíncrono
     async with httpx.AsyncClient() as client:
+        # Envía una petición POST al endpoint de autenticación de Xray
         resp = await client.post(XRAY_URL_AUTH, json=payload)
+        # Retorna el token de la respuesta limpiando las comillas sobrantes
         return resp.text.replace('"', '')
     
 async def inyectar_pasos_xray(test_id, pasos_ia, token):
-    # Usamos updateTestSteps que es la mutación estándar para Xray Cloud
+    """Esta función inyecta los pasos de prueba generados por la IA en un issue de tipo Test en Xray usando GraphQL."""
+    # Define la mutación GraphQL para actualizar pasos de prueba (updateTestSteps)
     query = """
     mutation($id: String!, $steps: [TestStepUpdateInput]!) {
         updateTestSteps(issueId: $id, steps: $steps) { 
@@ -59,64 +67,64 @@ async def inyectar_pasos_xray(test_id, pasos_ia, token):
         }
     }
     """
-    # Agregamos una limpieza rápida (.replace('\n', ' ')) a cada campo
-    formatted_steps = []
+    formatted_steps = [] # Lista para almacenar los pasos en el formato exacto que pide Xray
+    # Bucle para iterar sobre los pasos devueltos por la IA
     for s in pasos_ia:
-        if isinstance(s, dict):
-            # Limpieza extrema de strings para evitar errores de parseo
+        if isinstance(s, dict): # Valida que el paso sea un objeto/diccionario
+            # Extrae la información usando múltiples llaves posibles (español/inglés) y limpia espacios
             action = str(s.get("accion") or s.get("action") or "").strip()
             data = str(s.get("datos") or s.get("data") or "").strip()
             result = str(s.get("resultado") or s.get("result") or "").strip()
             
-            if action: # Solo agregamos pasos que tengan contenido
+            if action: # Si el paso tiene al menos una acción, se añade a la lista
                 formatted_steps.append({
                     "action": action,
                     "data": data,
                     "result": result
                 })
 
-    if not formatted_steps:
+    if not formatted_steps: # Si no hay pasos válidos, sale de la función
         return
     
+    # Define los encabezados de la petición, incluyendo el token Bearer obtenido anteriormente
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     try:
         async with httpx.AsyncClient() as client:
+            # Ejecuta la mutación GraphQL enviando el query y las variables (ID del test y los pasos)
             resp = await client.post(XRAY_URL_GRAPHQL, 
                 json={"query": query, "variables": {"id": str(test_id), "steps": formatted_steps}}, 
                 headers=headers,
-                timeout=30.0
+                timeout=30.0 # Tiempo máximo de espera de 30 segundos
             )
             
-            # Si Xray devuelve errores dentro del JSON (200 OK con errores internos)
-            resp_json = resp.json()
+            resp_json = resp.json() # Convierte la respuesta a formato JSON de Python
+            # Xray a veces responde 200 OK pero con errores en el cuerpo del JSON
             if "errors" in resp_json:
                 print(f"      ⚠️ Xray GraphQL Error en {test_id}: {resp_json['errors'][0]['message']}")
-            elif resp.status_code != 200:
+            elif resp.status_code != 200: # Verifica errores de conexión HTTP
                 print(f"      ⚠️ Error HTTP Xray {resp.status_code}: {resp.text}")
     except Exception as e:
+        # Captura cualquier fallo de red o error inesperado durante la inyección
         print(f"      ⚠️ Fallo crítico inyectando pasos: {e}")
 
 async def crear_y_vincular_test_plan_xray(parent_key: str, subtask_key: str):
-    """
-    1. Crea un Test Plan (Xray) con fechas (hoy a 3 meses).
-    2. Lo vincula a la subtarea mediante 'relates to'.
-    """
-    url_issue = f"{JIRA_URL}/rest/api/3/issue"
-    url_link = f"{JIRA_URL}/rest/api/3/issueLink"
-    auth = (JIRA_USER, JIRA_TOKEN)
-    headers = {"Accept": "application/json", "Content-Type": "application/json"}
+    """Esta función crea un nuevo Test Plan en Jira y lo vincula mediante un enlace de issue al ticket padre."""
+    url_issue = f"{JIRA_URL}/rest/api/3/issue" # Endpoint para crear issues en Jira
+    url_link = f"{JIRA_URL}/rest/api/3/issueLink" # Endpoint para crear enlaces entre issues
+    auth = (JIRA_USER, JIRA_TOKEN) # Tupla para autenticación básica
+    headers = {"Accept": "application/json", "Content-Type": "application/json"} # Encabezados estándar
 
     # --- PASO 4: CÁLCULO DE FECHAS (Estándar 3 meses) ---
-    fecha_inicio = datetime.now().strftime("%Y-%m-%d")
-    fecha_fin = (datetime.now() + timedelta(days=90)).strftime("%Y-%m-%d")
+    fecha_inicio = datetime.now().strftime("%Y-%m-%d") # Fecha actual en formato año-mes-día
+    fecha_fin = (datetime.now() + timedelta(days=90)).strftime("%Y-%m-%d") # Fecha de hoy + 90 días
 
     # --- PASO 3 y 5: CREAR EL TEST PLAN ---
-    # Nota: El 'name' del issuetype debe ser el que usa tu instancia de Xray (ej: 'Test Plan')
+    # Define la estructura del nuevo Test Plan siguiendo el formato ADF de Jira Cloud
     test_plan_payload = {
         "fields": {
-            "project": {"key": parent_key.split('-')[0]},
-            "summary": f"Test Plan Proyecto: {parent_key}",
-            "description": {
+            "project": {"key": parent_key.split('-')[0]}, # Extrae el código del proyecto (ej: 'PROY')
+            "summary": f"Test Plan Proyecto (AUT): {parent_key}", # Título del Test Plan
+            "description": { # Descripción técnica en formato ADF (requerido por API v3)
                 "type": "doc",
                 "version": 1,
                 "content": [
@@ -126,39 +134,39 @@ async def crear_y_vincular_test_plan_xray(parent_key: str, subtask_key: str):
                     }
                 ]
             },
-            "issuetype": {"name": "Test Plan"}, 
-            "duedate": fecha_fin, # Fecha de vencimiento
-            # Si tu Jira usa campos personalizados para 'Start date', usa su ID (ej: customfield_10015)
-            # "customfield_XXXXX": fecha_inicio 
+            "issuetype": {"name": "Test Plan"}, # Especifica que el tipo de ticket es un Test Plan de Xray
+            "duedate": fecha_fin, # Asigna la fecha de vencimiento calculada
         }
     }
 
     try:
         async with httpx.AsyncClient(auth=auth) as client:
-            # 1. Crear el Test Plan
+            # 1. Ejecuta la creación del Test Plan en Jira
             response = await client.post(url_issue, json=test_plan_payload, headers=headers)
-            if response.status_code != 201:
+            if response.status_code != 201: # 201 significa "Created"
                 print(f"   [Error Xray] No se pudo crear Test Plan: {response.text}")
                 return None
             
-            tp_id = response.json().get("id") 
-            tp_key = response.json().get("key")
+            tp_id = response.json().get("id") # ID numérico interno de Jira
+            tp_key = response.json().get("key") # Clave legible de Jira (ej: PROY-500)
             print(f"   -> [Xray] Test Plan creado: {tp_key} (Vence: {fecha_fin})")
 
-            # --- PASO 7 y 8: VINCULAR (Relates to / Relacionado con) ---
+            
+            # Define la relación entre el nuevo Test Plan y la subtarea de estrategia
             link_payload = {
-                "type": {"name": "Relates"}, # O el nombre exacto de tu relación 'relates to'
-                "inwardIssue": {"key": tp_key},
-                "outwardIssue": {"key": subtask_key}
+                "type": {"name": "Relates"}, # Nombre del tipo de enlace en Jira
+                "inwardIssue": {"key": tp_key}, # Issue origen
+                "outwardIssue": {"key": subtask_key} # Issue destino
             }
             
+            # Envía la petición para crear el vínculo físico en Jira
             link_resp = await client.post(url_link, json=link_payload, headers=headers)
             if link_resp.status_code == 201:
                 print(f"   -> [Jira] Vinculado exitosamente: {tp_id} <-> {subtask_key}")
             else:
                 print(f"   [Error Link] No se pudo vincular: {link_resp.text}")
 
-            return tp_key
+            return tp_key # Retorna la clave para usarla en el reporte final
 
     except Exception as e:
         print(f"   [Error] Falló el flujo de creación de Test Plan: {e}")
@@ -166,12 +174,15 @@ async def crear_y_vincular_test_plan_xray(parent_key: str, subtask_key: str):
 
 # --- FUNCION FORMATO CORREO ---
 def generar_descripcion_correo(issue_key, resultados_procesamiento):
-    url_padre = f"{os.getenv('URL_JIRA')}/browse/{issue_key}"
+    """Esta función construye el cuerpo del mensaje de correo en formato de texto plano."""
+    url_padre = f"{JIRA_URL}/browse/{issue_key}" # Genera el link directo al ticket de Jira
     
-    # Extraemos los nombres de archivos y los enlaces a Test Plans
+    # Genera una lista de archivos procesados formateada con viñetas
     lista_archivos = "\n".join([f"- {res['archivo']}" for res in resultados_procesamiento])
+    # Genera una lista de los Test Plans creados con sus respectivos URLs
     enlaces_tp = "\n".join([f"- Ver Test Plan: {res['tp_url']}" for res in resultados_procesamiento if res['tp_url']])
     
+    # Plantilla de texto para el cuerpo del correo
     cuerpo = f"""
 Hola,
 
@@ -198,35 +209,32 @@ Mensaje automático - Sistema de Automatización
 
 # --- FUNCION CREAR SUBTASK ESTRUCTURA CARPETAS ---
 def crear_subtarea_jira(parent_key, titulo):
-    """
-    Crea una subtarea real en Jira vinculada al ticket padre.
-    """
-    url = f"{JIRA_URL}/rest/api/3/issue"
-    auth = (JIRA_USER, JIRA_TOKEN)
+    """Esta función crea subtareas en Jira vinculadas a un ticket padre para organizar las fases de QA."""
+    url = f"{JIRA_URL}/rest/api/3/issue" # Endpoint de creación
+    auth = (JIRA_USER, JIRA_TOKEN) # Credenciales
     headers = {
         "Accept": "application/json", 
         "Content-Type": "application/json"
     }
     
-    project_key = parent_key.split('-')[0]
-
-    # PAYLOAD DEFINITIVO PARA SUBTAREAS
+    # Define los datos de la subtarea
     payload = {
         "fields": {
-            "project": {"key": parent_key.split('-')[0]},
-            "parent": {"key": parent_key},
-            "summary": titulo,
-            "issuetype": {"name": "Subtask"} # El nombre mágico que descubrimos
+            "project": {"key": parent_key.split('-')[0]}, # Mismo proyecto que el padre
+            "parent": {"key": parent_key}, # Vinculación jerárquica obligatoria para subtareas
+            "summary": titulo, # Título de la fase (Estrategia, Diseño, etc.)
+            "issuetype": {"name": "Subtask"} # Identificador de tipo de issue
         }
     }
 
     try:
+        # Usa un cliente síncrono para esta tarea específica (httpx.Client)
         with httpx.Client(auth=auth) as client:
             response = client.post(url, json=payload, headers=headers)
             if response.status_code == 201:
-                subtask_key = response.json().get("key") # Capturamos la KEY de la subtarea
+                subtask_key = response.json().get("key") # Obtiene la clave asignada por Jira
                 print(f"   [Jira] Subtarea creada: {titulo} ({subtask_key})")
-                return subtask_key # Retornamos la key
+                return subtask_key # Retorna la clave para vincularla luego al Test Plan
             else:
                 print(f"[Jira] Error {response.status_code}: {response.text}")
                 return None
@@ -236,9 +244,10 @@ def crear_subtarea_jira(parent_key, titulo):
 
 # --- FUNCIONES ASÍNCRONAS ---
 async def fetch_jira_attachments_metadata(client: httpx.AsyncClient) -> list:
-    """Conecta a la API de Jira y obtiene los metadatos de los adjuntos."""
-    global attachments # Para mantener la compatibilidad con la función de correo
+    """Esta función consulta a Jira para obtener la lista de metadatos (nombres, links) de todos los adjuntos del ticket."""
+    global attachments # Indica que usará la lista definida fuera de la función
 
+    # Valida que todas las configuraciones necesarias existan
     if not all([JIRA_URL, JIRA_USER, JIRA_TOKEN, ISSUE_KEY, TARGET_DIR]):
         print("ERROR CRÍTICO: Faltan credenciales o la ruta dinámica (TARGET_DIR) no se exportó.")
         sys.exit(1)
@@ -246,43 +255,44 @@ async def fetch_jira_attachments_metadata(client: httpx.AsyncClient) -> list:
     print(f"2. Obteniendo adjuntos para: {ISSUE_KEY}")
     
     try:
+        # Petición GET al endpoint del issue filtrando solo el campo de adjuntos
         response = await client.get(ATTACHMENT_ENDPOINT, timeout=30.0)
-        response.raise_for_status() 
+        response.raise_for_status() # Lanza error si el status no es 2xx
         issue_data = response.json()
-        attachments = issue_data.get('fields', {}).get('attachment', []) # Asignamos al global
+        # Extrae la lista de adjuntos de la respuesta JSON
+        attachments = issue_data.get('fields', {}).get('attachment', []) 
         return attachments
     except httpx.RequestError as e:
         print(f"ERROR al conectar con la API de Jira: {e}")
         sys.exit(1)
 
 async def download_single_attachment(client: httpx.AsyncClient, attachment: dict, target_dir: str) -> bool:
-    filename = attachment['filename']
-    content_url = attachment['content']
-    filepath = Path(target_dir) / filename
+    """Esta función descarga un archivo físico desde los servidores de Jira al almacenamiento local."""
+    filename = attachment['filename'] # Nombre del archivo
+    content_url = attachment['content'] # URL de descarga directa
+    filepath = Path(target_dir) / filename # Construcción de la ruta local final
 
     # --- FILTRO DE ARCHIVOS ---
+    # Solo permite la descarga si el nombre contiene "hu" (Historia de Usuario)
     if "hu" not in filename.lower():
-        print(f"   -> Omitiendo '{filename}': No contiene el prefijo 'hu'.")
+        print(f"   -> Omitiendo '{filename}': No contiene el prefijo 'hu'.")
         return False
     # ---------------------------
     
-    print(f"   -> Iniciando descarga: {filename}")
+    print(f"   -> Iniciando descarga: {filename}")
     
     try:
-        # [MODIFICACIÓN CLAVE]: Usamos client.get() en lugar de client.stream().
-        # Esto permite que httpx gestione automáticamente la redirección 303,
-        # y la respuesta final (file_response) será la que contenga el archivo real (código 200).
+        # Ejecuta el GET permitiendo redirecciones (Jira suele redireccionar a S3 de AWS)
         file_response = await client.get(content_url, follow_redirects=True, timeout=None)
-        
-        # Ahora, raise_for_status() se ejecuta en la respuesta 200 OK final, o falla solo si es 4xx/5xx.
         file_response.raise_for_status()
         
-        # [MODIFICACIÓN CLAVE]: Guardamos todo el contenido de una vez (file_response.content).
+        # Crea las carpetas necesarias si no existen antes de escribir el archivo
         filepath.parent.mkdir(parents=True, exist_ok=True)
+        # Escribe los bytes descargados en el archivo local
         with open(filepath, 'wb') as f:
             f.write(file_response.content)
             
-        print(f"   -> Guardado OK: {filepath.name}")
+        print(f"   -> Guardado OK: {filepath.name}")
         return True
         
     except httpx.RequestError as e:
@@ -290,61 +300,56 @@ async def download_single_attachment(client: httpx.AsyncClient, attachment: dict
         return False
 
 def generate_folder_structure(base_path: Path, filename: str) -> Path:
-    """
-    Crea la estructura de carpetas requerida y el archivo Test Plan.
-    Retorna la ruta del archivo Test Plan generado.
-    """
+    """Esta función crea físicamente las carpetas en el sistema de archivos para organizar la documentación de QA."""
     
-    # Limpiamos el nombre para crear una carpeta contenedora limpia
-    folder_name = filename.rsplit('.', 1)[0] # Quita la extension
+    # Quita la extensión al nombre del archivo para usarlo como nombre de carpeta
+    folder_name = filename.rsplit('.', 1)[0] 
     root_hu_path = base_path / folder_name
 
-    # Definimos 3 carpetas solicitadas
+    # Lista de nombres de las carpetas estándar de la metodología
     folders = [
-        "Estrategias de pruebas",
-        "Analisis y diseño de las pruebas",
-        "Ejecucion de pruebas"
+        "Estrategias de pruebas (Aut)",
+        "Analisis y diseño de las pruebas (Aut)",
+        "Ejecucion de pruebas (Aut)"
     ]
 
-    # 1. Crea directorios
+    # Crea cada directorio dentro de la carpeta de la HU
     for folder in folders:
         (root_hu_path / folder).mkdir(parents=True, exist_ok=True)
 
-    return root_hu_path / "Estrategias de pruebas"
+    return root_hu_path / "Estrategias de pruebas" # Retorna una ruta de referencia
 
 # --- PROCESAMIENTO ---
 async def process_single_file(filepath: Path) -> dict | None:
+    """Esta función es el cerebro del proceso: orquesta IA, creación de subtareas, creación de tests e inyección de pasos."""
     if 'hu' not in filepath.name.lower(): return None
     
-    hu_name = filepath.stem
+    hu_name = filepath.stem # Nombre del archivo sin extensión
     print(f"\n--- Procesando HU: {hu_name} ---")
-    tp_key = None
-    tp_id = 11141
-    lista_de_ids_creados = []
+    tp_key = None # Inicializa variable para la clave del Test Plan
+    tp_id = 11141 # ID predefinido para vinculación masiva (según requerimiento)
+    lista_de_ids_creados = [] # Lista para recolectar IDs de los casos de prueba creados
 
     try:
-        # 1. Crear carpetas locales
+        # 1. Ejecuta la creación de carpetas en disco
         generate_folder_structure(filepath.parent, filepath.name)
 
-        # 2. Creación de subtareas y Xray
+        # 2. Crea las 3 subtareas obligatorias en Jira
         print(f"   -> Creando subtareas en Jira...")
         subtareas = ["Estrategia de Pruebas", "Analisis y diseño de pruebas", "Ejecucion de pruebas"]
         
         for titulo in subtareas:
+            # Ejecuta la función síncrona en un hilo separado para no bloquear el loop asíncrono
             sub_key = await asyncio.to_thread(crear_subtarea_jira, ISSUE_KEY, titulo)
+            # Si es la subtarea de Estrategia, crea también el Test Plan de Xray y los vincula
             if sub_key and titulo == "Estrategia de Pruebas":
-                # CAMBIO AQUÍ: Capturamos los dos valores por separado
                 tp_key = await crear_y_vincular_test_plan_xray(ISSUE_KEY, sub_key)
 
-        # ---------------------------------------------------------------------
-        # 3. INTELIGENCIA: Crear los 6 Tests dentro del Test Plan (tp_key)
-        # ---------------------------------------------------------------------
+        # 3. INTELIGENCIA: Envía el archivo a la IA para obtener los casos de prueba
         if tp_key:
             print(f"   -> Generando la estructura basica para el Plan {tp_key}...")
             
-            # ¡CAMBIO CLAVE AQUÍ! 
-            # Ya no necesitas extraer doc_text ni armar el prompt.
-            # Solo pasas la ruta y el ticket, iachat hace el resto y devuelve un STR.
+            # Llama al servicio 'send_chat' pasándole el archivo físico y la clave del ticket
             ai_response_str = await asyncio.to_thread(send_chat, str(filepath), ISSUE_KEY)
             
             if not ai_response_str:
@@ -352,67 +357,42 @@ async def process_single_file(filepath: Path) -> dict | None:
                 return None
 
             try:
-                # Convertimos el STR que devuelve iachat en un DICT (JSON)
+                # Transforma el texto de la IA en un diccionario de datos
                 data = json.loads(ai_response_str)
-                
+                # Obtiene token de Xray para las siguientes operaciones de GraphQL
                 token_xray = await obtener_xray_token()
                 auth = HTTPBasicAuth(JIRA_USER, JIRA_TOKEN)
 
-                # =========================================================================
-                # 1. EXTRACCIÓN Y LIMPIEZA QUIRÚRGICA (EL CAMINO AL ÉXITO)
-                # =========================================================================
-                # 1. Definir variables de respaldo para que siempre existan
-                titulo_limpio = "Punto de Prueba"
-                payload_test = {}
-                
+                # --- EXTRACCIÓN Y LIMPIEZA ---
                 for test_item in data.get('tests', []):            
-                    # Aseguramos que el item sea un diccionario para evitar el error 'titulo'
                     if not isinstance(test_item, dict):
-                        print(f"      ⚠️ Saltando item inválido (no es un objeto): {test_item}")
                         continue
 
-                    # Recuperamos valores con nombres alternativos por si la IA varía el idioma
+                    # Recupera títulos y descripciones con lógica de respaldo
                     titulo_raw = test_item.get('titulo') or test_item.get('title') or "Punto de Prueba"
                     desc_raw = test_item.get('descripcion') or test_item.get('description') or "Sin descripción"
                     pasos_ia = test_item.get('pasos') if isinstance(test_item.get('pasos'), list) else []
 
-                    # LIMPIEZA DE TÍTULO: Jira falla (400) si hay saltos de línea (\n) en el summary
+                    # Limpia saltos de línea del título para evitar errores 400 en Jira
                     titulo_limpio = str(titulo_raw).replace('\n', ' ').replace('\r', ' ').strip()
-                    summary_final = f"{titulo_limpio} | {hu_name}"[:250] # Límite de seguridad 255 chars
+                    summary_final = f"{titulo_limpio} | {hu_name}"[:250]
 
-                    
-
-                    # TRADUCTOR TEXTO A ADF: Garantizamos que la descripción sea un objeto válido
+                    # Función interna para asegurar que el texto sea compatible con el formato ADF de Jira
                     def limpiar_para_adf(dato):
                         if isinstance(dato, str):
-                            # Eliminamos caracteres de control que rompen el JSON de Jira
                             return dato.replace('\n', ' ').replace('\r', ' ').strip()
-                        if isinstance(dato, dict):
-                            # Si la IA mandó un objeto, intentamos sacar el texto plano para reconstruirlo nosotros
-                            content = dato.get('content', [{}])
-                            if content and isinstance(content[0], dict):
-                                inner_content = content[0].get('content', [{}])
-                                if inner_content:
-                                    return str(inner_content[0].get('text', 'Formato recuperado'))
                         return "Contenido no procesable"
 
                     texto_seguro = limpiar_para_adf(desc_raw)
 
-                    # Construcción manual del ADF (Esto Jira lo acepta siempre)
+                    # Estructura de descripción requerida por Jira API v3
                     descripcion_adf = {
                         "type": "doc",
                         "version": 1,
-                        "content": [
-                            {
-                                "type": "paragraph",
-                                "content": [{"text": texto_seguro, "type": "text"}]
-                            }
-                        ]
+                        "content": [{"type": "paragraph", "content": [{"text": texto_seguro, "type": "text"}]}]
                     }
 
-                    # =========================================================================
-                    # 2. PAYLOAD Y ENVÍO (PROTEGIDO)
-                    # =========================================================================
+                    # Prepara el ticket tipo 'Test' para ser creado en Jira
                     payload_test = {
                         "fields": {
                             "project": {"key": ISSUE_KEY.split('-')[0]},
@@ -424,256 +404,195 @@ async def process_single_file(filepath: Path) -> dict | None:
                     
                     try:
                         async with httpx.AsyncClient(auth=auth) as client:
+                            # Crea el issue de tipo Test
                             resp = await client.post(f"{JIRA_URL}/rest/api/3/issue", json=payload_test)
-            
+
+                            # VER DONDE ESTA EL ID
                             if resp.status_code == 201:
                                 res_json = resp.json()
                                 test_key = res_json.get("key")
                                 test_id = res_json.get("id")
-                                # A. Inyectamos pasos como siempre
+                                # Inyecta los pasos técnicos en el test recién creado vía GraphQL
                                 await inyectar_pasos_xray(test_id, pasos_ia, token_xray)
-                    
-                                # B. ¡PASO CLAVE!: Guardamos el ID en nuestra lista
+                                # Guarda el ID para la vinculación masiva final
                                 lista_de_ids_creados.append(test_id)
-                                
-                                #await vincular_test_a_plan(tp_id, test_id, token_xray)
                                 print(f"      ✅ {titulo_limpio} -> Creado y vinculado ({test_key}).")
-                                
                             else:
-                                # Aquí verás exactamente por qué Jira rechaza la petición si llega a pasar
                                 print(f"      ❌ Error Jira ({resp.status_code}): {resp.text}")
                     except Exception as e:
                         print(f"      ❌ Falló la comunicación para {titulo_limpio}: {e}")
 
-                
             except json.JSONDecodeError as je:
                 print(f"   [Error JSON] No se pudo parsear la respuesta: {je}")
 
+        # Retorna el resumen del procesamiento de este archivo
         return {
             "archivo": filepath.name, 
             "tp_key": tp_key, 
-            "tp_id": tp_id,  # El 11141
-            "test_ids": lista_de_ids_creados, # El ID del test creado
+            "tp_id": tp_id, 
+            "test_ids": lista_de_ids_creados,
             "tp_url": f"{JIRA_URL}/browse/{tp_key}" if tp_key else None
         }
     
     except Exception as e:
         print(f"   [Error Interno] {e}")
-        # RETORNO DE EMERGENCIA (Para que el main.extend() no falle)
         return {
-            "archivo": filepath.name, 
-            "tp_key": None, 
-            "tp_id": tp_id,
-            "test_ids": [], 
-            "tp_url": None
+            "archivo": filepath.name, "tp_key": None, "tp_id": tp_id, "test_ids": [], "tp_url": None
         }
 
 async def vincular_test_a_plan(plan_id, test_id, token):
-    """Asocia un Test a un Test Plan en Xray via GraphQL usando IDs numéricos."""
+    """Esta función asocia un Test individual a un Test Plan global usando GraphQL de Xray."""
+    # Mutación GraphQL para agregar tests a un plan
     query = """
     mutation($planId: String!, $testIds: [String]!) {
-        addTestsToTestPlan(
-            issueId: $planId, 
-            testIssueIds: $testIds
-        ) {
+        addTestsToTestPlan(issueId: $planId, testIssueIds: $testIds) {
             addedTests
         }
     }
     """
-    # CORRECCIÓN: Usar los nombres de argumentos correctos (plan_key y test_key)
-    variables = {
-        "planId": str(plan_id), 
-        "testIds": [str(test_id)]
-    }
-
+    variables = {"planId": str(plan_id), "testIds": [str(test_id)]}
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    
+    # Implementa hasta 3 intentos por si Jira aún no ha indexado el nuevo issue
     for intento in range(3):    
         try:
             async with httpx.AsyncClient() as client:
-                resp = await client.post(XRAY_URL_GRAPHQL, 
-                                        json={"query": query, "variables": variables}, 
-                                        headers=headers,
-                                        timeout=30.0
-                                        )
-        
+                resp = await client.post(XRAY_URL_GRAPHQL, json={"query": query, "variables": variables}, headers=headers, timeout=30.0)
                 resp_json = resp.json()
 
                 if "errors" in resp_json:
                     error_msg = resp_json["errors"][0]["message"]
-                    # Si el error es de permisos/existencia, esperamos 2 segundos y reintentamos
+                    # Si el error indica que el issue "no existe" (por lentitud de Jira), espera y reintenta
                     if "does not exist" in error_msg.lower() and intento < 2:
                         print(f"      ⏳ Esperando indexación de Jira para Test {test_id}...")
                         await asyncio.sleep(2)
                         continue
-                        print(f"      ❌ Error Xray GraphQL: {error_msg}")
                 else:
                     print(f"      🔗 [Vínculo OK] Test {test_id} -> Plan {plan_id}")
-                        
                 return True
         except Exception as e:
-                print(f"      ❌ Fallo en intento {intento + 1}: {e}")
-                await asyncio.sleep(1)
+            print(f"      ❌ Fallo en intento {intento + 1}: {e}")
+            await asyncio.sleep(1)
     return False
 
 async def main():
-
-    """Función principal asíncrona que coordina todas las tareas. (Orquesta la descarga, creación de carpetas y notificación)"""
-    # Usamos la variable globales para almacenar metadatos y la ruta destino
+    """Función principal (Orquestador) que coordina el flujo completo del script."""
     global attachments, TARGET_DIR
 
-    # 1. VALIDACIÓN INICIAL
-    # Obtenemos la ruta donde se guardaran los archivos desde las variables de entorno
+    # 1. VALIDACIÓN: Asegura que las variables de entorno críticas existan
     TARGET_DIR = os.getenv('TARGET_DIR')
     current_issue_key = os.getenv('ISSUE_KEY')
 
-    # Si no existe la ruta de destino, detenemos el script por seguridad
     if not TARGET_DIR or not current_issue_key:
         print("ERROR: TARGET_DIR o ISSUE_KEY no configurados en el entorno.")
         sys.exit(1)
 
-    # 2. CONFIGURACIÓN DE CONEXIÓN JIRA
-    # Preparamos la autenticación básica (Usuario + Token) para JIRA
-    auth = HTTPBasicAuth(JIRA_USER, JIRA_TOKEN) # permite alamcenar las credenciales de jira
-    
-    # Iniciamos el cliente HTTP asíncrono (httpx)
-    # Usamos 'async with' para segurar que la conexion se cierre correctamente al terminar
-    # httpx.AsyncClient es crucial para manejar la concurrencia eficiente
+    # 2. CLIENTE HTTP: Prepara la conexión con Jira
+    auth = HTTPBasicAuth(JIRA_USER, JIRA_TOKEN)
     async with httpx.AsyncClient(auth=auth, headers={"Accept": "application/json"}) as client:
         
         # --- FASE 1: DESCARGA ---
-        
-        # 1. Obtener metadatos
-        # llamamos a la API de Jira para obtener la lista de archivos adjuntos del ticket
         print(f"1. Buscando adjuntos de {current_issue_key}...")
+        # Obtiene la lista de adjuntos desde la API de Jira
         attachments_metadata = await fetch_jira_attachments_metadata(client)
         
-        # Si la lista está vacia, no hay nada que hacer, terminamos aquí. 
         if not attachments_metadata:
             print("No se encontraron archivos adjuntos para descargar. Proceso finalizado.")
             return
 
-        print(f"3. {len(attachments_metadata)} adjuntos encontrados. Descargando de forma CONCURRENTE en '{TARGET_DIR}'...")
+        print(f"3. {len(attachments_metadata)} adjuntos encontrados. Descargando de forma CONCURRENTE...")
         
-        # 2. Iniciar tareas de descarga concurrentes
-        # Creamos una lista de 'tasks' (tareas asíncronas)(cada "task" es una descarga individual)
+        # Crea una lista de tareas de descarga para ejecutarlas en paralelo
         download_tasks = [
             download_single_attachment(client, attachment, TARGET_DIR) 
             for attachment in attachments_metadata
         ]
         
-        # Esperamos a que todas las descargas finalicen (se ejecutan en paralelo/concurrencia)
-        # asyncio.gather ejecuta dotas las descargas a la vez, primero espera y luego devuelve la lista de resultados
+        # Ejecuta todas las descargas simultáneamente y espera los resultados
         download_results = await asyncio.gather(*download_tasks)
-        download_count = sum(download_results) # Contamos cuántas descargas fueron exitosas
+        download_count = sum(download_results)
         
         print(f"\n4. Proceso de descarga finalizado. Total descargado: {download_count}")
         
-        # si no descargo nada, se sale
         if download_count == 0:
-            print("No se descargó ningún archivo. No hay nada que procesar.")
             return
         
-        token_xray = await obtener_xray_token() # O como se llame tu función de login
-#----------------------------------------------------------------------------------------------------------
-#----------------------------------------------------------------------------------------------------------
-        # --- FASE 3: PROCESAMIENTO (CREACIÓN DE CARPETAS) ---
+
+        
+        # Obtiene el token de Xray para las operaciones de procesamiento posteriores
+        token_xray = await obtener_xray_token() 
+
+        # --- FASE 3: PROCESAMIENTO ---
         target_path = Path(TARGET_DIR)
         print("\n5. Creando estructuras de carpetas y subtareas...")
+        # Filtra solo los archivos descargados que contienen "hu" en el nombre
         files_to_process = [p for p in target_path.iterdir() if p.is_file() and 'hu' in p.name.lower()]
         
-        archivos_generados = [] # Aquí guardas los datos para el correo
-        ids_tests_para_vincular = [] # <--- NUEVA LISTA para los IDs numéricos
-        tp_id_global = None
+        archivos_generados = [] # Información para el correo
+        ids_tests_para_vincular = [] # IDs para la vinculación masiva final
+        tp_id_global = None # ID del Test Plan contenedor
 
         if files_to_process:
             for f in files_to_process:
+                # Procesa cada archivo (IA + Subtareas + Tests)
                 resultado = await process_single_file(f)
 
-                # 1. ¿Retornó algo la función?
                 if resultado and 'test_ids' in resultado:
-                    
-                    # --- CASO EXITOSO: HAY IDS PARA GUARDAR ---
                     if len(resultado['test_ids']) > 0:
                         archivos_generados.append(resultado)
-                        
-                        # GUARDADO: Metemos los IDs numéricos en la lista global
+                        # Agrega los nuevos IDs a la lista de vinculación masiva
                         ids_tests_para_vincular.extend(resultado['test_ids'])
-                        
-                        print(f"   ✅ ÉXITO: Se guardaron {len(resultado['test_ids'])} IDs de tests para {f.name}")
-                        
-                        # Guardamos el ID del Test Plan si aún no lo tenemos
                         if not tp_id_global and resultado.get('tp_id'):
-                            tp_id_global = resultado['tp_id']
-                    
-                    # --- EL 'ELSE' DE LA MÁQUINA: RETORNO DE EMERGENCIA ---
+                            tp_id_global = resultado['tp_id'] # Guarda el ID 11141
                     else:
-                        print(f"   ⚠️ ATENCIÓN: La máquina recibió un retorno vacío para {f.name}.")
-                        print(f"      -> Acción: Se omite el guardado de IDs y se continúa con el siguiente archivo.")
-                        # Aquí podrías incluso registrar el fallo en una lista aparte si quisieras
-                
-                # --- CASO DE FALLO TOTAL (La función devolvió None) ---
+                        print(f"   ⚠️ ATENCIÓN: Retorno vacío para {f.name}.")
                 else:
-                    print(f"   ❌ ERROR CRÍTICO: No hubo respuesta del procesador para {f.name}.")
+                    print(f"   ❌ ERROR CRÍTICO: No hubo respuesta para {f.name}.")
 
-                # Pausa de cortesía para no bloquear la API
+                # Espera 5 segundos entre archivos para evitar saturar la API de Jira/IA
                 print(f"   ...Esperando 5 segundos...")
                 await asyncio.sleep(5)
 
-            # --- SUB-FASE B: VINCULACIÓN MASIVA ---
+            # --- VINCULACIÓN MASIVA ---
             if ids_tests_para_vincular:
-                # Obtenemos el ID del Test Plan (el 11141)
-                # Asumo que tp_id lo obtienes al principio o viene de una variable
                 print(f"\n🔗 Iniciando vinculación masiva al Test Plan {tp_id_global}...")
-        
-                # Espera de cortesía para que Jira termine de indexar los últimos tests creados
-                print("☕ Esperando 3 segundos extra para asegurar indexación en Jira...")
+                # Tiempo extra para que Jira termine de procesar los últimos cambios antes de vincular
+                print("☕ Esperando 3 segundos extra para asegurar indexación...")
                 await asyncio.sleep(3)
 
                 for t_id in ids_tests_para_vincular:
-                    # Llamamos a la función que corregimos antes (con issueId)
-                    exito = await vincular_test_a_plan(tp_id_global, t_id, token_xray)
-                    if exito:
-                        print(f"      ✅ Vinculado: {t_id}")
-                    else:
-                        print(f"      ⚠️ Reintentando vinculación de {t_id}...")
-                        # Aquí podrías poner un reintento manual si fallara
+                    # Vincula cada test creado al Test Plan Global (11141)
+                    await vincular_test_a_plan(tp_id_global, t_id, token_xray)
 
         else:
             print("   -> No hay archivos 'hu' para procesar.")
         
-        # --- FASE 4: NOTIFICACIÓN FINAL y REPORTE ---
+        # --- FASE 4: NOTIFICACIÓN ---
         if archivos_generados:
-            # 1. Extraemos los nombres de archivos para la lista de adjuntos físicos
             nombres_archivos_local = [res['archivo'] for res in archivos_generados]
-
-            # 2. Consolidamos con los nombres de archivos originales descargados
+            # Asegura que todos los archivos 'hu' descargados se incluyan en el reporte
             for attachment in attachments_metadata:
                 fname = attachment.get('filename', '')
                 if 'hu' in fname.lower():
                     nombres_archivos_local.append(fname)
             
-            # Limpiamos duplicados de nombres para el servicio de email
-            nombres_archivos_local = list(set(nombres_archivos_local))
+            nombres_archivos_local = list(set(nombres_archivos_local)) # Quita duplicados
 
-            # EL PRINT QUE SOLICITASTE:
             print("\n6. Enviando notificación por correo electrónico.")
-
-            # 3. Generamos el cuerpo del mensaje (usa los diccionarios para sacar los links de Xray)
+            # Construye el texto del correo
             cuerpo_mensaje = generar_descripcion_correo(current_issue_key, archivos_generados)
-
-            # 4. Enviamos el email
+            # Llama a la función de envío de email en un hilo separado
             await asyncio.to_thread(enviar_email, nombres_archivos_local, current_issue_key, cuerpo_mensaje)
             
         else:
             print("\n6. No se enviará correo. No se procesaron Historias de Usuario.")
 
-
 # --- PUNTO DE ENTRADA PRINCIPAL ---
 if __name__ == "__main__":
-
     try:
-        # Inicia el bucle de eventos de asyncio y ejecuta la función 'main'
+        # Lanza el loop asíncrono que inicia toda la orquestación
         asyncio.run(main())
     except KeyboardInterrupt:
+        # Maneja la interrupción manual (Ctrl+C) de forma limpia
         print("\nProceso interrumpido por el usuario.")
         sys.exit(1)

@@ -24,7 +24,7 @@ jobs:
             - name: Set up Python
               uses: actions/setup-python@v5 # prepara python
               with:
-                python-version: '3.12' # indica la version de python que instalare
+                python-version: '3.12' # indica la version de python que instalare // if por si esta instalado !!!!!
         # Instalación optimizada (Usando ruta explicita)
         # 4ta. Cache pip dependencies
             - name: Cache pip dependencies
